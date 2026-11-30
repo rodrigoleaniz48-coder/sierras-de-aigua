@@ -1182,6 +1182,22 @@ function EstadoResultados() {
 // ============================================================
 // Conciliación bancaria
 // ============================================================
+
+// Sugerencia de conciliacion automatica con nivel de confianza (semaforo).
+type Semaforo = 'verde' | 'amarillo' | 'rojo'
+interface Sugerencia {
+  mov: MovBancario
+  tipo: 'gasto' | 'venta' | 'ingreso'
+  candidatoId: number
+  etiqueta: string
+  candFecha: string
+  candMonto: number
+  diffDias: number
+  alternativas: number
+  color: Semaforo
+  motivo: string
+}
+
 function Conciliacion() {
   const hoy = new Date()
   // El filtro (cuenta/mes/año) se recuerda en localStorage para no perderlo al
@@ -1211,6 +1227,11 @@ function Conciliacion() {
   const [cobroCuenta, setCobroCuenta] = useState<MovBancario | null>(null)
   const [verResumen, setVerResumen] = useState(false)
   const [refsTodas, setRefsTodas] = useState<{ g: Set<number>; v: Set<number>; i: Set<number> }>({ g: new Set(), v: new Set(), i: new Set() })
+  // Revision de conciliacion automatica (semaforo)
+  const [revisarAbierto, setRevisarAbierto] = useState(false)
+  const [sugerencias, setSugerencias] = useState<Sugerencia[]>([])
+  const [seleccion, setSeleccion] = useState<Set<number>>(new Set())
+  const [aplicando, setAplicando] = useState(false)
 
   const desde = `${anio}-${mes}-01`
   const ult = new Date(Number(anio), Number(mes), 0).getDate()
@@ -1271,46 +1292,97 @@ function Conciliacion() {
   // Clientes de cuenta corriente: sus cobros van por "Cobro a cuenta" (pago), nunca atados a una venta.
   const ccIds = useMemo(() => new Set(clientes.filter((c) => c.tipo === 'distribuidor' || c.tipo === 'mayorista').map((c) => c.id)), [clientes])
 
-  // Match automático: para cada movimiento no conciliado, buscar gasto o venta con monto y fecha cercana
-  async function autoConciliar() {
-    let matched = 0
+  // Conciliacion automatica con semaforo: NO escribe directo (eso daba errores). Para cada
+  // movimiento pendiente calcula el mejor candidato (monto exacto + fecha cercana) y le asigna
+  // un nivel de confianza (verde/amarillo/rojo) para que el usuario confirme antes de aplicar.
+  // Cada candidato se reserva (no se sugiere dos veces) para evitar doble vinculacion.
+  function calcularSugerencias(): Sugerencia[] {
+    const out: Sugerencia[] = []
+    const usados = { gasto: new Set<number>(), venta: new Set<number>(), ingreso: new Set<number>() }
+    const dias = (f: string, ref: number) => Math.abs(new Date(f).getTime() - ref) / 86400000
+    type Cand = { tipo: 'gasto' | 'venta' | 'ingreso'; id: number; fecha: string; monto: number; etiqueta: string; diff: number }
     for (const m of movs) {
-      if (m.conciliado_gasto_id || m.conciliado_venta_id || m.conciliado_ingreso_id || m.conciliado_pago_id || m.es_transferencia_interna
-        || gastos.some((g) => g.conciliado_mov_id === m.id) || ventas.some((v) => v.conciliado_mov_id === m.id) || ingresos.some((i) => i.conciliado_mov_id === m.id)) continue
+      if (estaConciliado(m)) continue
       const monto = Math.abs(Number(m.monto))
       const fechaM = new Date(m.fecha).getTime()
-      if (m.debito > 0) {
-        // Egreso bancario → buscar gasto (adelantos/reembolsables van en el sueldo; promos no mueven dinero)
-        const cand = gastos.find((g) => {
-          if (g.es_adelanto || g.reembolsable || g.categoria === 'promociones_comerciales') return false
-          if ((g.descripcion ?? '').startsWith('Retiro granel')) return false // costo nocional de granel, no mueve dinero
-          if (g.moneda !== cuenta?.moneda) return false
-          if (Math.abs(Number(g.monto) - monto) > 0.01) return false
-          const diff = Math.abs(new Date(g.fecha).getTime() - fechaM) / 86400000
-          return diff <= 5
-        })
-        if (cand) {
-          await supabase.from('movimientos_bancarios').update({ conciliado_gasto_id: cand.id }).eq('id', m.id)
-          matched++
+      const cands: Cand[] = []
+      if (Number(m.debito) > 0) {
+        // Egreso bancario → gasto (adelantos/reembolsables van en sueldo; promos no mueven dinero).
+        for (const g of gastos) {
+          if (usados.gasto.has(g.id) || g.conciliado_mov_id) continue
+          if (g.es_adelanto || g.reembolsable || g.categoria === 'promociones_comerciales') continue
+          if ((g.descripcion ?? '').startsWith('Retiro granel')) continue
+          if (g.moneda !== cuenta?.moneda) continue
+          if (Math.abs(Number(g.monto) - monto) > 0.01) continue
+          const d = dias(g.fecha, fechaM)
+          if (d > 10) continue
+          cands.push({ tipo: 'gasto', id: g.id, fecha: g.fecha, monto: Number(g.monto), etiqueta: g.descripcion ?? g.categoria, diff: d })
         }
-      } else if (m.credito > 0) {
-        // Credito bancario → buscar primero una venta (no de distribuidores ni en efectivo);
-        // si no, un ingreso depositado en banco.
-        const venta = ventas.find((v) => v.forma_pago !== 'efectivo' && !(v.cliente_id && ccIds.has(v.cliente_id)) && Math.abs(Number(v.total) - monto) < 0.01 && Math.abs(new Date(v.fecha).getTime() - fechaM) / 86400000 <= 5)
-        if (venta) {
-          await supabase.from('movimientos_bancarios').update({ conciliado_venta_id: venta.id }).eq('id', m.id)
-          matched++
-        } else {
-          const ing = ingresos.find((i) => i.cuenta_id != null && i.moneda === cuenta?.moneda && Math.abs(Number(i.monto) - monto) < 0.01 && Math.abs(new Date(i.fecha).getTime() - fechaM) / 86400000 <= 5)
-          if (ing) {
-            await supabase.from('movimientos_bancarios').update({ conciliado_ingreso_id: ing.id }).eq('id', m.id)
-            matched++
-          }
+      } else if (Number(m.credito) > 0) {
+        // Credito bancario → venta (no efectivo ni cta cte) o ingreso depositado en banco.
+        for (const v of ventas) {
+          if (usados.venta.has(v.id) || v.conciliado_mov_id) continue
+          if (v.forma_pago === 'efectivo' || (v.cliente_id && ccIds.has(v.cliente_id))) continue
+          if (Math.abs(Number(v.total) - monto) > 0.01) continue
+          const d = dias(v.fecha, fechaM)
+          if (d > 10) continue
+          const cli = v.cliente_id ? (clientePorId.get(v.cliente_id)?.nombre ?? '') : ''
+          cands.push({ tipo: 'venta', id: v.id, fecha: v.fecha, monto: Number(v.total), etiqueta: `Venta #${v.id}${cli ? ` · ${cli}` : ''}`, diff: d })
+        }
+        for (const i of ingresos) {
+          if (usados.ingreso.has(i.id) || i.conciliado_mov_id) continue
+          if (i.cuenta_id == null || i.moneda !== cuenta?.moneda) continue
+          if (Math.abs(Number(i.monto) - monto) > 0.01) continue
+          const d = dias(i.fecha, fechaM)
+          if (d > 10) continue
+          cands.push({ tipo: 'ingreso', id: i.id, fecha: i.fecha, monto: Number(i.monto), etiqueta: i.descripcion ?? 'Ingreso', diff: d })
         }
       }
+      if (cands.length === 0) continue
+      cands.sort((a, b) => a.diff - b.diff)
+      const best = cands[0], segundo = cands[1], alternativas = cands.length
+      const rd = Math.round(best.diff)
+      const diffTxt = best.diff < 1 ? 'misma fecha' : `${rd} día${rd === 1 ? '' : 's'} de diferencia`
+      let color: Semaforo, motivo: string
+      if (alternativas === 1 && best.diff <= 2) {
+        color = 'verde'; motivo = `Monto exacto, ${diffTxt}. Único candidato.`
+      } else if (alternativas === 1 && best.diff <= 7) {
+        color = 'amarillo'; motivo = `Monto exacto, ${diffTxt}. Único candidato.`
+      } else if (alternativas > 1 && segundo && segundo.diff - best.diff >= 2 && best.diff <= 5) {
+        color = 'amarillo'; motivo = `${alternativas} candidatos con el mismo monto; éste es el más cercano (${diffTxt}).`
+      } else {
+        color = 'rojo'
+        motivo = alternativas > 1
+          ? `${alternativas} candidatos con el mismo monto y fechas parecidas — revisá cuál es.`
+          : `Monto exacto pero ${diffTxt}. Confirmá que sea éste.`
+      }
+      usados[best.tipo].add(best.id)
+      out.push({ mov: m, tipo: best.tipo, candidatoId: best.id, etiqueta: best.etiqueta, candFecha: best.fecha, candMonto: best.monto, diffDias: best.diff, alternativas, color, motivo })
     }
-    if (matched > 0) cargar()
-    alert(`${matched} movimientos conciliados automáticamente.`)
+    const peso: Record<Semaforo, number> = { verde: 0, amarillo: 1, rojo: 2 }
+    return out.sort((a, b) => peso[a.color] - peso[b.color] || a.diffDias - b.diffDias)
+  }
+
+  function abrirRevision() {
+    const sug = calcularSugerencias()
+    setSugerencias(sug)
+    // Pre-seleccionadas solo las verdes (alta confianza); amarillas y rojas se marcan a mano.
+    setSeleccion(new Set(sug.filter((s) => s.color === 'verde').map((s) => s.mov.id)))
+    setRevisarAbierto(true)
+  }
+
+  async function aplicarSeleccion() {
+    setAplicando(true)
+    let n = 0
+    for (const s of sugerencias) {
+      if (!seleccion.has(s.mov.id)) continue
+      const col = s.tipo === 'gasto' ? 'conciliado_gasto_id' : s.tipo === 'venta' ? 'conciliado_venta_id' : 'conciliado_ingreso_id'
+      const { error } = await supabase.from('movimientos_bancarios').update({ [col]: s.candidatoId }).eq('id', s.mov.id)
+      if (!error) n++
+    }
+    setAplicando(false)
+    setRevisarAbierto(false)
+    if (n > 0) cargar()
   }
 
   // Estadísticas
@@ -1395,7 +1467,7 @@ function Conciliacion() {
           {movs.length} movimientos · <b>{conciliados.length}</b> conciliados · <b className="text-red-700">{pendientes.length}</b> pendientes
         </div>
         <div className="flex gap-2">
-          <button className="btn-secondary" onClick={autoConciliar} disabled={movs.length === 0}>Conciliar automático</button>
+          <button className="btn-secondary" onClick={abrirRevision} disabled={pendientes.length === 0}>🚦 Revisar automática</button>
           <button className="btn-primary" onClick={() => setCargarAbierto(true)}>+ Cargar movimientos del banco</button>
         </div>
       </div>
@@ -1585,6 +1657,72 @@ function Conciliacion() {
         onCerrar={() => setRegistrar(null)}
         onOk={() => { setRegistrar(null); cargar() }}
       />
+
+      {/* Revisión de conciliación automática con semáforo: confirmar antes de aplicar. */}
+      <Dialog abierto={revisarAbierto} onCerrar={() => setRevisarAbierto(false)} titulo="🚦 Revisión de conciliación automática" ancho="lg">
+        {sugerencias.length === 0 ? (
+          <div className="text-sm text-oliva-700 space-y-2">
+            <p>No se encontraron coincidencias automáticas para los {pendientes.length} movimientos pendientes (mismo monto y fecha cercana).</p>
+            <p className="text-oliva-500 text-xs">Conciliá a mano con <b>Conciliar con…</b>, <b>Con varios…</b> o <b>Registrar</b>.</p>
+            <div className="flex justify-end"><button className="btn-secondary" onClick={() => setRevisarAbierto(false)}>Cerrar</button></div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="rounded-lg bg-oliva-50 border border-oliva-100 p-3 text-xs text-oliva-700 space-y-1">
+              <p>La app sugiere, <b>vos confirmás</b>. Nada se concilia hasta que apretés el botón de abajo.</p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-green-500" /> Alta confianza (único, fecha muy cercana)</span>
+                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Media (revisá rápido)</span>
+                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Baja/ambiguo (confirmá a mano)</span>
+              </div>
+              <p className="text-oliva-500">Vienen pre-marcadas solo las verdes.</p>
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-xs">
+              <button type="button" className="text-oliva-700 underline" onClick={() => setSeleccion(new Set(sugerencias.filter((s) => s.color === 'verde').map((s) => s.mov.id)))}>Solo verdes</button>
+              <button type="button" className="text-oliva-700 underline" onClick={() => setSeleccion(new Set(sugerencias.map((s) => s.mov.id)))}>Todas</button>
+              <button type="button" className="text-oliva-700 underline" onClick={() => setSeleccion(new Set())}>Ninguna</button>
+            </div>
+
+            <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+              {sugerencias.map((s) => {
+                const sel = seleccion.has(s.mov.id)
+                const dot = s.color === 'verde' ? 'bg-green-500' : s.color === 'amarillo' ? 'bg-amber-400' : 'bg-red-500'
+                const esDebito = Number(s.mov.debito) > 0
+                return (
+                  <label key={s.mov.id} className={`flex gap-2.5 items-start p-2.5 rounded-lg border cursor-pointer ${sel ? 'border-oliva-300 bg-oliva-50/60' : 'border-oliva-100'}`}>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 mt-1 accent-oliva-700 shrink-0"
+                      checked={sel}
+                      onChange={(e) => setSeleccion((prev) => { const n = new Set(prev); if (e.target.checked) n.add(s.mov.id); else n.delete(s.mov.id); return n })}
+                    />
+                    <span className={`h-3 w-3 rounded-full mt-1 shrink-0 ${dot}`} />
+                    <div className="min-w-0 flex-1 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-oliva-700 truncate">{fFecha(s.mov.fecha)} · {s.mov.descripcion}</span>
+                        <span className={`tabular-nums font-semibold shrink-0 ${esDebito ? 'text-red-700' : 'text-green-700'}`}>{money(Math.abs(Number(s.mov.monto)))}</span>
+                      </div>
+                      <div className="text-oliva-900 mt-0.5">→ {s.tipo === 'gasto' ? 'Gasto' : s.tipo === 'venta' ? 'Venta' : 'Ingreso'}: <b>{s.etiqueta}</b> <span className="text-oliva-500">· {fFecha(s.candFecha)}</span></div>
+                      <div className="text-oliva-500 mt-0.5">{s.motivo}</div>
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+
+            <div className="flex justify-between items-center gap-2 pt-2 border-t border-oliva-100">
+              <span className="text-xs text-oliva-600">{seleccion.size} de {sugerencias.length} seleccionadas</span>
+              <div className="flex gap-2">
+                <button type="button" className="btn-secondary" onClick={() => setRevisarAbierto(false)} disabled={aplicando}>Cancelar</button>
+                <button type="button" className="btn-primary" onClick={aplicarSeleccion} disabled={aplicando || seleccion.size === 0}>
+                  {aplicando ? 'Aplicando…' : `Confirmar ${seleccion.size} conciliación${seleccion.size === 1 ? '' : 'es'}`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Dialog>
     </div>
   )
 }

@@ -167,7 +167,7 @@ export function Manual() {
         <Lista items={[
           'Estado de resultados (mensual): ingresos, egresos (sin adelantos), margen y desglose por categoría.',
           'Inversiones y amortización: el resultado neto económico reparte las inversiones amortizadas como depreciación (las headline de caja las cuentan enteras cuando se pagan). Panel "Activos y amortizaciones" con el valor en libros de cada activo.',
-          'Conciliación bancaria: pegás el extracto del BROU y la app lo interpreta y lo cruza con gastos/ventas.',
+          'Conciliación bancaria: pegás el extracto del BROU y la app lo interpreta y lo cruza con gastos/ventas. La conciliación automática es en modo semáforo (verde/amarillo/rojo según confianza): la app sugiere y vos confirmás antes de aplicar.',
           'Mail / Obligaciones: sincroniza correos de DGI, BPS, BSE y proveedores (solo lectura), detecta montos y vencimientos, y te deja marcarlos pagados/pendientes y cargarlos como gasto.',
         ]} />
       </Seccion>
