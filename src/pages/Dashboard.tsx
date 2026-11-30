@@ -389,7 +389,7 @@ function GraficaMeses({ meses }: { meses: MesDato[] }) {
         <div className="text-[10px] uppercase tracking-wide text-oliva-600">{modo === 'aceites' ? 'Aceite vendido por tipo (litros · mes)' : 'Ingresos vs Egresos (UYU)'}</div>
         <div className="flex gap-1">
           {(['linea', 'aceites'] as const).map((mo) => (
-            <button key={mo} type="button" onClick={() => setModo(mo)}
+            <button key={mo} type="button" onClick={() => { setModo(mo); setHover(null) }}
               className={`text-[10px] px-2 py-0.5 rounded ${modo === mo ? 'bg-oliva-800 text-oliva-50' : 'bg-oliva-100 text-oliva-700 hover:bg-oliva-200'}`}>
               {mo === 'linea' ? 'Línea' : 'Aceites'}
             </button>
@@ -402,14 +402,26 @@ function GraficaMeses({ meses }: { meses: MesDato[] }) {
           <div className="h-28 flex items-center justify-center text-xs text-oliva-500">Sin ventas de aceite envasado en estos meses.</div>
         ) : (
           <>
-            <div className="flex items-end gap-1.5 sm:gap-3 h-24">
-              {meses.map((m) => (
-                <div key={m.label} className="flex-1 flex items-end justify-center gap-[2px] h-full min-w-0">
-                  {([['Suave', m.suave, 'bg-green-400'], ['Intenso', m.intenso, 'bg-red-400'], ['Picual', m.picual, 'bg-blue-400']] as const).map(([nom, val, cls]) => (
-                    <div key={nom} className={`w-[30%] max-w-[12px] rounded-t ${cls}`} style={{ height: Math.max((val / maxAceite) * 100, val > 0 ? 3 : 0) + '%' }} title={`${nom}: ${num(val)} L`} />
-                  ))}
+            <div className="relative h-24" onMouseLeave={() => setHover(null)}>
+              <div className="flex items-end gap-1.5 sm:gap-3 h-full">
+                {meses.map((m, i) => (
+                  <div key={m.label} className="flex-1 flex items-end justify-center gap-[2px] h-full min-w-0 cursor-default"
+                    onMouseEnter={() => setHover(i)} onTouchStart={() => setHover(i)}>
+                    {([['Suave', m.suave, 'bg-green-400'], ['Intenso', m.intenso, 'bg-red-400'], ['Picual', m.picual, 'bg-blue-400']] as const).map(([nom, val, cls]) => (
+                      <div key={nom} className={`w-[30%] max-w-[12px] rounded-t ${cls}`} style={{ height: Math.max((val / maxAceite) * 100, val > 0 ? 3 : 0) + '%' }} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+              {hover !== null && (
+                <div className="absolute top-0 z-10 -translate-x-1/2 pointer-events-none rounded-lg bg-oliva-900 text-oliva-50 px-2 py-1 text-[10px] leading-tight whitespace-nowrap shadow-lg"
+                  style={{ left: Math.min(Math.max(leftPct(hover), 16), 84) + '%' }}>
+                  <div className="font-semibold capitalize">{meses[hover].label}</div>
+                  <div className="text-green-300">Suave: {num(meses[hover].suave)} L</div>
+                  <div className="text-red-300">Intenso: {num(meses[hover].intenso)} L</div>
+                  <div className="text-blue-300">Picual: {num(meses[hover].picual)} L</div>
                 </div>
-              ))}
+              )}
             </div>
             <div className="flex mt-1">
               {meses.map((m) => (
