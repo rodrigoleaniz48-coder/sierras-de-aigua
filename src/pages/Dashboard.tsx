@@ -13,17 +13,14 @@ interface Resumen {
   cantVentasMes: number
   totalMesAnterior: number
   litrosAceiteMes: number
-  aceitePorTipo: AceitePorTipo
   pendEntrega: number
   pendCobro: number
   pendCobroMonto: number
   pendTotal: number
 }
 
-// Litros vendidos en el mes por tipo de aceite (suma de todas las presentaciones).
-interface AceitePorTipo { suave: number; intenso: number; picual: number }
-
-interface MesDato { label: string; ingresos: number; egresos: number }
+// Serie mensual: ingresos/egresos + litros de aceite envasado por tipo (suma de todas las presentaciones).
+interface MesDato { label: string; ingresos: number; egresos: number; suave: number; intenso: number; picual: number }
 
 export function Dashboard() {
   const { perfil, puede } = useAuth()
@@ -34,7 +31,6 @@ export function Dashboard() {
 
   const [r, setR] = useState<Resumen>({
     totalMes: 0, cantVentasMes: 0, totalMesAnterior: 0, litrosAceiteMes: 0,
-    aceitePorTipo: { suave: 0, intenso: 0, picual: 0 },
     pendEntrega: 0, pendCobro: 0, pendCobroMonto: 0, pendTotal: 0,
   })
   const [meses, setMeses] = useState<MesDato[]>([])
@@ -150,25 +146,16 @@ export function Dashboard() {
         const totalMesAnterior = ventasDirectasAnt.reduce((s, v) => s + ventaNeto(v), 0) + pagosCCAnt
 
         let litros = 0
-        const porTipo: AceitePorTipo = { suave: 0, intenso: 0, picual: 0 }
         for (const it of (iRes.data as any[]) ?? []) {
           const cat = it.presentacion?.producto?.categoria
           const nombreProd = String(it.presentacion?.producto?.nombre ?? '').toLowerCase()
           const vol = Number(it.presentacion?.volumen_ml ?? 0)
           // Envasado (categoría 'aceite') + granel (producto 'Aceite a granel' con volumen 1000)
           const esAceite = cat === 'aceite' || nombreProd.includes('aceite a granel')
-          if (esAceite && vol > 0) {
-            const l = (Number(it.unidades) * vol) / 1000
-            litros += l
-            // Por tipo de aceite envasado (suma todas las presentaciones de cada variedad).
-            if (nombreProd.includes('suave')) porTipo.suave += l
-            else if (nombreProd.includes('intenso')) porTipo.intenso += l
-            else if (nombreProd.includes('picual')) porTipo.picual += l
-          }
+          if (esAceite && vol > 0) litros += (Number(it.unidades) * vol) / 1000
         }
 
         setR({
-          aceitePorTipo: porTipo,
           totalMes, cantVentasMes: ventasDirectasMes.length + pagosCCMesList.length,
           totalMesAnterior, litrosAceiteMes: litros,
           pendEntrega, pendCobro, pendCobroMonto, pendTotal,
@@ -187,8 +174,10 @@ export function Dashboard() {
       // Distribuidores/mayoristas: su ingreso se reconoce por el PAGO a cuenta, no por la venta.
       supabase.from('clientes').select('id').in('tipo', ['distribuidor', 'mayorista']),
       supabase.from('pagos').select('fecha,monto,moneda,cliente_id').gte('fecha', desde),
+      // Items vendidos en la ventana, para litros de aceite por tipo y por mes.
+      supabase.from('items_venta').select('unidades, presentacion:presentaciones(volumen_ml, producto:productos(nombre, categoria)), venta:ventas!inner(fecha, estado, a_confirmar)').gte('venta.fecha', desde).neq('venta.estado', 'cancelado').eq('venta.a_confirmar', false),
       import('../lib/bcu').then(m => m.fetchCotizacionBCU()),
-    ]).then(([vR, gR, iR, ccR, pR, cotBcu]) => {
+    ]).then(([vR, gR, iR, ccR, pR, itR, cotBcu]) => {
       const tc = cotBcu?.cotizacion ?? 42
       const ccSet = new Set(((ccR.data ?? []) as { id: number }[]).map((c) => c.id))
       const ingPorMes = new Map<string, number>()
@@ -215,12 +204,30 @@ export function Dashboard() {
         const monto = g.moneda === 'USD' ? Number(g.monto) * tc : Number(g.monto)
         egPorMes.set(k, (egPorMes.get(k) ?? 0) + monto)
       }
+      // Litros de aceite envasado por mes y por tipo (suave/intenso/picual). El granel no tiene
+      // variedad, asi que no entra en esta comparacion por tipo.
+      const aceitePorMes = new Map<string, { suave: number; intenso: number; picual: number }>()
+      for (const it of (itR.data as any[]) ?? []) {
+        const f = it.venta?.fecha
+        if (!f) continue
+        const cat = it.presentacion?.producto?.categoria
+        const nombreProd = String(it.presentacion?.producto?.nombre ?? '').toLowerCase()
+        const vol = Number(it.presentacion?.volumen_ml ?? 0)
+        if (cat !== 'aceite' || vol <= 0) continue
+        const tipo = nombreProd.includes('suave') ? 'suave' : nombreProd.includes('intenso') ? 'intenso' : nombreProd.includes('picual') ? 'picual' : null
+        if (!tipo) continue
+        const k = f.slice(0, 7)
+        const cur = aceitePorMes.get(k) ?? { suave: 0, intenso: 0, picual: 0 }
+        cur[tipo] += (Number(it.unidades) * vol) / 1000
+        aceitePorMes.set(k, cur)
+      }
       const arr: MesDato[] = []
       for (let i = 5; i >= 0; i--) {
         const d = new Date(ahora.getFullYear(), ahora.getMonth() - i, 1)
         const k = d.toISOString().slice(0, 7)
         const label = d.toLocaleString('es-UY', { month: 'short' }).replace('.', '')
-        arr.push({ label, ingresos: ingPorMes.get(k) ?? 0, egresos: egPorMes.get(k) ?? 0 })
+        const ac = aceitePorMes.get(k) ?? { suave: 0, intenso: 0, picual: 0 }
+        arr.push({ label, ingresos: ingPorMes.get(k) ?? 0, egresos: egPorMes.get(k) ?? 0, suave: ac.suave, intenso: ac.intenso, picual: ac.picual })
       }
       setMeses(arr)
     })
@@ -317,8 +324,8 @@ export function Dashboard() {
         </div>
       </div>
 
-      {/* Mini gráfica: ingresos vs egresos (línea) o aceite vendido por tipo (barras) */}
-      {meses.length > 0 && <GraficaMeses meses={meses} aceite={r.aceitePorTipo} />}
+      {/* Mini gráfica: ingresos vs egresos (línea) o aceite vendido por tipo y mes (barras) */}
+      {meses.length > 0 && <GraficaMeses meses={meses} />}
 
       {/* Al pie: pendientes y alertas menos urgentes que el resumen del dia */}
       {!soloReporte && <PendientesCard />}
@@ -360,17 +367,12 @@ function PendientesBar({ cargando, entrega, cobro, cobroMonto, onClick }: {
   )
 }
 
-function GraficaMeses({ meses, aceite }: { meses: MesDato[]; aceite: AceitePorTipo }) {
+function GraficaMeses({ meses }: { meses: MesDato[] }) {
   const [modo, setModo] = useState<'linea' | 'aceites'>('linea')
   const [hover, setHover] = useState<number | null>(null)
-  // Aceite vendido por tipo en el mes, ordenado de mayor a menor (para ver cuál se vende más).
-  const tiposAceite = [
-    { nombre: 'Suave', litros: aceite.suave, bar: 'bg-green-400', txt: 'text-green-700' },
-    { nombre: 'Intenso', litros: aceite.intenso, bar: 'bg-red-400', txt: 'text-red-700' },
-    { nombre: 'Picual', litros: aceite.picual, bar: 'bg-blue-400', txt: 'text-blue-700' },
-  ].sort((a, b) => b.litros - a.litros)
-  const maxAceite = Math.max(...tiposAceite.map((t) => t.litros), 0.001)
-  const totalAceite = tiposAceite.reduce((s, t) => s + t.litros, 0)
+  // Aceite envasado por tipo y por mes: barras verticales agrupadas (ver tendencia entre meses).
+  const maxAceite = Math.max(...meses.flatMap((m) => [m.suave, m.intenso, m.picual]), 0.001)
+  const totalAceite = meses.reduce((s, m) => s + m.suave + m.intenso + m.picual, 0)
   const max = Math.max(...meses.flatMap(m => [m.ingresos, m.egresos]), 1)
   const n = meses.length
   // Coordenadas del SVG (se estira al ancho; el trazo queda fijo con non-scaling-stroke).
@@ -397,24 +399,29 @@ function GraficaMeses({ meses, aceite }: { meses: MesDato[]; aceite: AceitePorTi
 
       {modo === 'aceites' ? (
         totalAceite <= 0 ? (
-          <div className="h-28 flex items-center justify-center text-xs text-oliva-500">Sin ventas de aceite envasado este mes.</div>
+          <div className="h-28 flex items-center justify-center text-xs text-oliva-500">Sin ventas de aceite envasado en estos meses.</div>
         ) : (
-          <div className="h-28 flex flex-col justify-center gap-2.5">
-            {tiposAceite.map((t) => {
-              const pct = totalAceite > 0 ? (t.litros / totalAceite) * 100 : 0
-              return (
-                <div key={t.nombre} className="flex items-center gap-2">
-                  <div className="w-14 shrink-0 text-[11px] text-oliva-700">{t.nombre}</div>
-                  <div className="flex-1 h-4 rounded bg-oliva-100 overflow-hidden">
-                    <div className={`h-full rounded ${t.bar}`} style={{ width: Math.max((t.litros / maxAceite) * 100, t.litros > 0 ? 3 : 0) + '%' }} />
-                  </div>
-                  <div className={`shrink-0 text-[11px] tabular-nums font-semibold ${t.txt} w-24 text-right`}>
-                    {num(t.litros)} L <span className="text-oliva-400 font-normal">· {pct.toFixed(0)}%</span>
-                  </div>
+          <>
+            <div className="flex items-end gap-1.5 sm:gap-3 h-24">
+              {meses.map((m) => (
+                <div key={m.label} className="flex-1 flex items-end justify-center gap-[2px] h-full min-w-0">
+                  {([['Suave', m.suave, 'bg-green-400'], ['Intenso', m.intenso, 'bg-red-400'], ['Picual', m.picual, 'bg-blue-400']] as const).map(([nom, val, cls]) => (
+                    <div key={nom} className={`w-[30%] max-w-[12px] rounded-t ${cls}`} style={{ height: Math.max((val / maxAceite) * 100, val > 0 ? 3 : 0) + '%' }} title={`${nom}: ${num(val)} L`} />
+                  ))}
                 </div>
-              )
-            })}
-          </div>
+              ))}
+            </div>
+            <div className="flex mt-1">
+              {meses.map((m) => (
+                <div key={m.label} className="flex-1 text-[10px] text-oliva-600 capitalize truncate text-center">{m.label}</div>
+              ))}
+            </div>
+            <div className="flex justify-center gap-3 mt-1 text-[10px] text-oliva-600">
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-green-400" />Suave</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-red-400" />Intenso</span>
+              <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-sm bg-blue-400" />Picual</span>
+            </div>
+          </>
         )
       ) : (
         <>
