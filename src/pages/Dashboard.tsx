@@ -466,10 +466,12 @@ function GraficaMeses({ meses }: { meses: MesDato[] }) {
         </>
       )}
 
-      <div className="flex justify-center gap-4 mt-1.5 text-[10px] text-oliva-600">
-        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-green-500/80 inline-block" /> Ingresos</span>
-        <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-red-400/70 inline-block" /> Egresos</span>
-      </div>
+      {modo === 'linea' && (
+        <div className="flex justify-center gap-4 mt-1.5 text-[10px] text-oliva-600">
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-green-500/80 inline-block" /> Ingresos</span>
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-red-400/70 inline-block" /> Egresos</span>
+        </div>
+      )}
     </div>
   )
 }
