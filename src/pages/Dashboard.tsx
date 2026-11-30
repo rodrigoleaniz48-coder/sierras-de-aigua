@@ -13,11 +13,15 @@ interface Resumen {
   cantVentasMes: number
   totalMesAnterior: number
   litrosAceiteMes: number
+  aceitePorTipo: AceitePorTipo
   pendEntrega: number
   pendCobro: number
   pendCobroMonto: number
   pendTotal: number
 }
+
+// Litros vendidos en el mes por tipo de aceite (suma de todas las presentaciones).
+interface AceitePorTipo { suave: number; intenso: number; picual: number }
 
 interface MesDato { label: string; ingresos: number; egresos: number }
 
@@ -30,6 +34,7 @@ export function Dashboard() {
 
   const [r, setR] = useState<Resumen>({
     totalMes: 0, cantVentasMes: 0, totalMesAnterior: 0, litrosAceiteMes: 0,
+    aceitePorTipo: { suave: 0, intenso: 0, picual: 0 },
     pendEntrega: 0, pendCobro: 0, pendCobroMonto: 0, pendTotal: 0,
   })
   const [meses, setMeses] = useState<MesDato[]>([])
@@ -145,16 +150,25 @@ export function Dashboard() {
         const totalMesAnterior = ventasDirectasAnt.reduce((s, v) => s + ventaNeto(v), 0) + pagosCCAnt
 
         let litros = 0
+        const porTipo: AceitePorTipo = { suave: 0, intenso: 0, picual: 0 }
         for (const it of (iRes.data as any[]) ?? []) {
           const cat = it.presentacion?.producto?.categoria
           const nombreProd = String(it.presentacion?.producto?.nombre ?? '').toLowerCase()
           const vol = Number(it.presentacion?.volumen_ml ?? 0)
           // Envasado (categoría 'aceite') + granel (producto 'Aceite a granel' con volumen 1000)
           const esAceite = cat === 'aceite' || nombreProd.includes('aceite a granel')
-          if (esAceite && vol > 0) litros += (Number(it.unidades) * vol) / 1000
+          if (esAceite && vol > 0) {
+            const l = (Number(it.unidades) * vol) / 1000
+            litros += l
+            // Por tipo de aceite envasado (suma todas las presentaciones de cada variedad).
+            if (nombreProd.includes('suave')) porTipo.suave += l
+            else if (nombreProd.includes('intenso')) porTipo.intenso += l
+            else if (nombreProd.includes('picual')) porTipo.picual += l
+          }
         }
 
         setR({
+          aceitePorTipo: porTipo,
           totalMes, cantVentasMes: ventasDirectasMes.length + pagosCCMesList.length,
           totalMesAnterior, litrosAceiteMes: litros,
           pendEntrega, pendCobro, pendCobroMonto, pendTotal,
@@ -303,8 +317,8 @@ export function Dashboard() {
         </div>
       </div>
 
-      {/* Mini gráfica ingresos vs egresos */}
-      {meses.length > 0 && <GraficaMeses meses={meses} />}
+      {/* Mini gráfica: ingresos vs egresos (línea) o aceite vendido por tipo (barras) */}
+      {meses.length > 0 && <GraficaMeses meses={meses} aceite={r.aceitePorTipo} />}
 
       {/* Al pie: pendientes y alertas menos urgentes que el resumen del dia */}
       {!soloReporte && <PendientesCard />}
@@ -346,9 +360,17 @@ function PendientesBar({ cargando, entrega, cobro, cobroMonto, onClick }: {
   )
 }
 
-function GraficaMeses({ meses }: { meses: MesDato[] }) {
-  const [modo, setModo] = useState<'linea' | 'barras'>('linea')
+function GraficaMeses({ meses, aceite }: { meses: MesDato[]; aceite: AceitePorTipo }) {
+  const [modo, setModo] = useState<'linea' | 'aceites'>('linea')
   const [hover, setHover] = useState<number | null>(null)
+  // Aceite vendido por tipo en el mes, ordenado de mayor a menor (para ver cuál se vende más).
+  const tiposAceite = [
+    { nombre: 'Suave', litros: aceite.suave, bar: 'bg-green-400', txt: 'text-green-700' },
+    { nombre: 'Intenso', litros: aceite.intenso, bar: 'bg-red-400', txt: 'text-red-700' },
+    { nombre: 'Picual', litros: aceite.picual, bar: 'bg-blue-400', txt: 'text-blue-700' },
+  ].sort((a, b) => b.litros - a.litros)
+  const maxAceite = Math.max(...tiposAceite.map((t) => t.litros), 0.001)
+  const totalAceite = tiposAceite.reduce((s, t) => s + t.litros, 0)
   const max = Math.max(...meses.flatMap(m => [m.ingresos, m.egresos]), 1)
   const n = meses.length
   // Coordenadas del SVG (se estira al ancho; el trazo queda fijo con non-scaling-stroke).
@@ -362,37 +384,38 @@ function GraficaMeses({ meses }: { meses: MesDato[] }) {
   return (
     <div className="card p-3">
       <div className="flex items-center justify-between mb-2">
-        <div className="text-[10px] uppercase tracking-wide text-oliva-600">Ingresos vs Egresos (UYU)</div>
+        <div className="text-[10px] uppercase tracking-wide text-oliva-600">{modo === 'aceites' ? 'Aceite vendido por tipo (litros · mes)' : 'Ingresos vs Egresos (UYU)'}</div>
         <div className="flex gap-1">
-          {(['linea', 'barras'] as const).map((mo) => (
+          {(['linea', 'aceites'] as const).map((mo) => (
             <button key={mo} type="button" onClick={() => setModo(mo)}
               className={`text-[10px] px-2 py-0.5 rounded ${modo === mo ? 'bg-oliva-800 text-oliva-50' : 'bg-oliva-100 text-oliva-700 hover:bg-oliva-200'}`}>
-              {mo === 'linea' ? 'Línea' : 'Barras'}
+              {mo === 'linea' ? 'Línea' : 'Aceites'}
             </button>
           ))}
         </div>
       </div>
 
-      {modo === 'barras' ? (
-        <div className="flex items-end gap-1.5 sm:gap-3 h-28">
-          {meses.map((m) => {
-            const hIng = Math.max((m.ingresos / max) * 100, 2)
-            const hEg = Math.max((m.egresos / max) * 100, 2)
-            const margen = m.ingresos - m.egresos
-            return (
-              <div key={m.label} className="flex-1 flex flex-col items-center gap-0.5 min-w-0">
-                <div className="flex items-end gap-[2px] w-full justify-center h-20">
-                  <div className="w-[40%] max-w-[18px] rounded-t bg-green-500/80" style={{ height: hIng + '%' }} title={`Ingresos: ${money(m.ingresos)}`} />
-                  <div className="w-[40%] max-w-[18px] rounded-t bg-red-400/70" style={{ height: hEg + '%' }} title={`Egresos: ${money(m.egresos)}`} />
+      {modo === 'aceites' ? (
+        totalAceite <= 0 ? (
+          <div className="h-28 flex items-center justify-center text-xs text-oliva-500">Sin ventas de aceite envasado este mes.</div>
+        ) : (
+          <div className="h-28 flex flex-col justify-center gap-2.5">
+            {tiposAceite.map((t) => {
+              const pct = totalAceite > 0 ? (t.litros / totalAceite) * 100 : 0
+              return (
+                <div key={t.nombre} className="flex items-center gap-2">
+                  <div className="w-14 shrink-0 text-[11px] text-oliva-700">{t.nombre}</div>
+                  <div className="flex-1 h-4 rounded bg-oliva-100 overflow-hidden">
+                    <div className={`h-full rounded ${t.bar}`} style={{ width: Math.max((t.litros / maxAceite) * 100, t.litros > 0 ? 3 : 0) + '%' }} />
+                  </div>
+                  <div className={`shrink-0 text-[11px] tabular-nums font-semibold ${t.txt} w-24 text-right`}>
+                    {num(t.litros)} L <span className="text-oliva-400 font-normal">· {pct.toFixed(0)}%</span>
+                  </div>
                 </div>
-                <div className={`text-[9px] font-semibold tabular-nums ${margen >= 0 ? 'text-green-700' : 'text-red-600'}`}>
-                  {m.ingresos > 0 || m.egresos > 0 ? (margen >= 0 ? '+' : '') + (margen / 1000).toFixed(0) + 'k' : ''}
-                </div>
-                <div className="text-[10px] text-oliva-600 capitalize truncate w-full text-center">{m.label}</div>
-              </div>
-            )
-          })}
-        </div>
+              )
+            })}
+          </div>
+        )
       ) : (
         <>
           <div className="relative h-28" onMouseLeave={() => setHover(null)}>
