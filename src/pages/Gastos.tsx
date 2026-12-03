@@ -916,6 +916,7 @@ function RegistrarJornalDialog({ jornalero, onCerrar, onOk }: {
   const [adelUYU, setAdelUYU] = useState<{ ids: number[]; total: number }>({ ids: [], total: 0 })
   const [adelUSD, setAdelUSD] = useState<{ ids: number[]; total: number }>({ ids: [], total: 0 })
   const [cot, setCot] = useState<number | null>(null)
+  const [yaRegistrado, setYaRegistrado] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -937,6 +938,14 @@ function RegistrarJornalDialog({ jornalero, onCerrar, onOk }: {
     })
   }, [jornalero])
   useEffect(() => { fetchCotizacionBilleteMes(`${anio}-${mes}`).then((r) => { if (r && r.cotizacion > 0) setCot(r.cotizacion) }) }, [anio, mes])
+  // Aviso de duplicado: ya se registró el jornal de este jornalero en este mes.
+  useEffect(() => {
+    if (!jornalero) { setYaRegistrado(false); return }
+    let cancel = false
+    supabase.from('gastos').select('id').eq('jornalero_id', jornalero.id).eq('es_adelanto', false).ilike('descripcion', `%${marca}%`).limit(1)
+      .then(({ data }) => { if (!cancel) setYaRegistrado((data?.length ?? 0) > 0) })
+    return () => { cancel = true }
+  }, [jornalero, marca])
 
   const total = lineas.reduce((s, l) => s + (Number(l.monto) || 0), 0)
   const tc = cot ?? 0
@@ -1031,6 +1040,7 @@ function RegistrarJornalDialog({ jornalero, onCerrar, onOk }: {
         </div>
         <p className="text-[11px] text-oliva-500">Se registra el jornal por área como gasto; los adelantos pendientes se descuentan del neto y quedan saldados.</p>
 
+        {yaRegistrado && <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">⚠ Ya hay un jornal registrado para {jornalero.nombre} en {mesNombre} {anio}. Si confirmás, se registra de nuevo (duplicado).</div>}
         {error && <div className="text-sm text-red-700">{error}</div>}
         <div className="flex justify-end gap-2">
           <button className="btn-secondary" onClick={onCerrar} disabled={guardando}>Cancelar</button>
