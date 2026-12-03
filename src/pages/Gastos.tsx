@@ -940,13 +940,21 @@ function RegistrarJornalDialog({ jornalero, onCerrar, onOk }: {
     if (!jornalero) return
     setLineas([{ categoria: '', monto: '' }]); setError(null)
     supabase.from('categorias_gasto').select('slug,nombre').eq('activo', true).order('orden').order('nombre').then(({ data }) => setCats((data as { slug: string; nombre: string }[]) ?? []))
-    supabase.from('gastos').select('id,monto,moneda').eq('jornalero_id', jornalero.id).eq('es_adelanto', true).eq('reembolsado', false).then(({ data }) => {
+  }, [jornalero])
+  // Adelantos pendientes HASTA el fin del mes elegido: un adelanto fechado en un mes
+  // posterior (p.ej. diciembre) no debe descontarse de un jornal de noviembre o anterior.
+  useEffect(() => {
+    if (!jornalero) { setAdelUYU({ ids: [], total: 0 }); setAdelUSD({ ids: [], total: 0 }); return }
+    let cancel = false
+    supabase.from('gastos').select('id,monto,moneda').eq('jornalero_id', jornalero.id).eq('es_adelanto', true).eq('reembolsado', false).lte('fecha', finDeMes).then(({ data }) => {
+      if (cancel) return
       const a = (data as { id: number; monto: number; moneda: string }[]) ?? []
       const uyu = a.filter((x) => x.moneda !== 'USD'); const usd = a.filter((x) => x.moneda === 'USD')
       setAdelUYU({ ids: uyu.map((x) => x.id), total: uyu.reduce((s, x) => s + Number(x.monto), 0) })
       setAdelUSD({ ids: usd.map((x) => x.id), total: usd.reduce((s, x) => s + Number(x.monto), 0) })
     })
-  }, [jornalero])
+    return () => { cancel = true }
+  }, [jornalero, finDeMes])
   useEffect(() => { fetchCotizacionBilleteMes(`${anio}-${mes}`).then((r) => { if (r && r.cotizacion > 0) setCot(r.cotizacion) }) }, [anio, mes])
   // Aviso de duplicado: ya se registró el jornal de este jornalero en este mes.
   useEffect(() => {
