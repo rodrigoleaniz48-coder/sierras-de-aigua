@@ -1700,7 +1700,7 @@ function Conciliacion() {
                     <span className={`h-3 w-3 rounded-full mt-1 shrink-0 ${dot}`} />
                     <div className="min-w-0 flex-1 text-xs">
                       <div className="flex justify-between gap-2">
-                        <span className="text-oliva-700 truncate">{fFecha(s.mov.fecha)} · {s.mov.descripcion}</span>
+                        <span className="text-oliva-700 break-words min-w-0">{fFecha(s.mov.fecha)} · {s.mov.descripcion}{s.mov.asunto ? ` · ${s.mov.asunto}` : ''}{s.mov.numero_doc ? ` · doc ${s.mov.numero_doc}` : ''}</span>
                         <span className={`tabular-nums font-semibold shrink-0 ${esDebito ? 'text-red-700' : 'text-green-700'}`}>{money(Math.abs(Number(s.mov.monto)))}</span>
                       </div>
                       <div className="text-oliva-900 mt-0.5">→ {s.tipo === 'gasto' ? 'Gasto' : s.tipo === 'venta' ? 'Venta' : 'Ingreso'}: <b>{s.etiqueta}</b> <span className="text-oliva-500">· {fFecha(s.candFecha)}</span></div>
@@ -2035,13 +2035,14 @@ function ConciliarConExistenteDialog({
   const [cargando, setCargando] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [mesFiltro, setMesFiltro] = useState<string>('todos')
 
   const esEgreso = !!mov && Number(mov.debito) > 0
   const movMonto = mov ? Math.abs(esEgreso ? Number(mov.debito) : Number(mov.credito)) : 0
   const monedaCta = cuenta?.moneda ?? 'UYU'
 
   useEffect(() => {
-    setError(null); setCandidatos([])
+    setError(null); setCandidatos([]); setMesFiltro('todos')
     if (!mov) return
     const fechaM = new Date(mov.fecha).getTime()
     setCargando(true)
@@ -2051,7 +2052,14 @@ function ConciliarConExistenteDialog({
       .finally(() => setCargando(false))
   }, [mov])
 
+  // Meses disponibles entre los candidatos (para el selector), más reciente primero.
+  const mesesCand = useMemo(() => [...new Set(candidatos.map((c) => c.fecha.slice(0, 7)))].sort().reverse(), [candidatos])
+
   if (!mov) return null
+
+  const mesLabel = (k: string) => { const [y, m] = k.split('-').map(Number); return `${new Date(y, m - 1, 1).toLocaleString('es-UY', { month: 'long' })} ${y}` }
+  // Se mantiene el orden por coincidencia; el filtro de mes solo oculta los de otros meses.
+  const visibles = mesFiltro === 'todos' ? candidatos : candidatos.filter((c) => c.fecha.slice(0, 7) === mesFiltro)
 
   async function enlazar(c: CandVarios) {
     setGuardando(true); setError(null)
@@ -2074,15 +2082,24 @@ function ConciliarConExistenteDialog({
           <b className={esEgreso ? 'text-red-700' : 'text-green-700'}>{money(movMonto, monedaCta === 'USD' ? 'USD' : 'UYU')}</b>
         </div>
         <p className="text-xs text-oliva-600">
-          Elegí el {esEgreso ? 'gasto' : 'venta o ingreso'} que corresponde. Muestra solo lo <b>no conciliado</b> (últimos 18 meses, cualquier mes), con los de monto parecido primero.
+          Elegí el {esEgreso ? 'gasto' : 'venta o ingreso'} que corresponde. Muestra solo lo <b>no conciliado</b> (últimos 18 meses), con los de monto parecido primero. Podés filtrar por mes para no marearte.
         </p>
+        {mesesCand.length > 1 && (
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-oliva-600 shrink-0">Mes del registro:</label>
+            <select className="input text-sm py-1" value={mesFiltro} onChange={(e) => setMesFiltro(e.target.value)}>
+              <option value="todos">Todos los meses ({candidatos.length})</option>
+              {mesesCand.map((k) => <option key={k} value={k}>{mesLabel(k)} ({candidatos.filter((c) => c.fecha.slice(0, 7) === k).length})</option>)}
+            </select>
+          </div>
+        )}
         {error && <div className="text-sm text-red-700">{error}</div>}
         <div className="max-h-[50vh] overflow-y-auto rounded-lg border border-oliva-100 divide-y divide-oliva-100/70">
           {cargando ? (
             <div className="px-3 py-4 text-sm text-oliva-500">Buscando…</div>
-          ) : candidatos.length === 0 ? (
-            <div className="px-3 py-4 text-sm text-oliva-500">No hay {esEgreso ? 'gastos' : 'ventas ni ingresos'} sin conciliar en {monedaCta}.</div>
-          ) : candidatos.map((c) => {
+          ) : visibles.length === 0 ? (
+            <div className="px-3 py-4 text-sm text-oliva-500">No hay {esEgreso ? 'gastos' : 'ventas ni ingresos'} sin conciliar{mesFiltro === 'todos' ? ` en ${monedaCta}` : ' en ese mes'}.</div>
+          ) : visibles.map((c) => {
             const exacto = Math.abs(c.monto - movMonto) < 0.01
             return (
               <button
