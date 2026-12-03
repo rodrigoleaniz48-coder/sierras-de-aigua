@@ -934,36 +934,48 @@ function RegistrarJornalDialog({ jornalero, onCerrar, onOk }: {
   const marca = `[jornal ${anio}-${mes}]`
   // La fecha del jornal sigue al fin del mes liquidado: el costo cae en el mismo mes del trabajo.
   const finDeMes = `${anio}-${mes}-${String(new Date(Number(anio), Number(mes), 0).getDate()).padStart(2, '0')}`
+  const desde = `${anio}-${mes}-01`
   useEffect(() => { setFecha(finDeMes) }, [finDeMes])
 
   useEffect(() => {
     if (!jornalero) return
-    setLineas([{ categoria: '', monto: '' }]); setError(null)
+    setError(null)
     supabase.from('categorias_gasto').select('slug,nombre').eq('activo', true).order('orden').order('nombre').then(({ data }) => setCats((data as { slug: string; nombre: string }[]) ?? []))
   }, [jornalero])
-  // Adelantos pendientes HASTA el fin del mes elegido: un adelanto fechado en un mes
-  // posterior (p.ej. diciembre) no debe descontarse de un jornal de noviembre o anterior.
+  // Carga del mes. Si el jornal de este mes ya está registrado (por su marca), el diálogo
+  // queda como COMPROBANTE: reconstruye el reparto guardado y muestra los adelantos del mes
+  // (aunque ya figuren saldados). Si no, es el preview: adelantos pendientes HASTA el fin del
+  // mes elegido (un adelanto fechado en un mes posterior no descuenta un jornal anterior).
   useEffect(() => {
-    if (!jornalero) { setAdelUYU({ ids: [], total: 0 }); setAdelUSD({ ids: [], total: 0 }); return }
+    if (!jornalero) { setYaRegistrado(false); setAdelUYU({ ids: [], total: 0 }); setAdelUSD({ ids: [], total: 0 }); return }
     let cancel = false
-    supabase.from('gastos').select('id,monto,moneda').eq('jornalero_id', jornalero.id).eq('es_adelanto', true).eq('reembolsado', false).lte('fecha', finDeMes).then(({ data }) => {
+    ;(async () => {
+      const { data } = await supabase.from('gastos')
+        .select('id,monto,moneda,es_adelanto,reembolsado,categoria,fecha,descripcion')
+        .eq('jornalero_id', jornalero.id).lte('fecha', finDeMes)
       if (cancel) return
-      const a = (data as { id: number; monto: number; moneda: string }[]) ?? []
-      const uyu = a.filter((x) => x.moneda !== 'USD'); const usd = a.filter((x) => x.moneda === 'USD')
-      setAdelUYU({ ids: uyu.map((x) => x.id), total: uyu.reduce((s, x) => s + Number(x.monto), 0) })
-      setAdelUSD({ ids: usd.map((x) => x.id), total: usd.reduce((s, x) => s + Number(x.monto), 0) })
-    })
+      const rows = (data as { id: number; monto: number; moneda: string; es_adelanto: boolean; reembolsado: boolean; categoria: string; fecha: string; descripcion: string | null }[]) ?? []
+      const jornalRows = rows.filter((x) => !x.es_adelanto && (x.descripcion ?? '').includes(marca))
+      const yaReg = jornalRows.length > 0
+      setYaRegistrado(yaReg)
+      if (yaReg) {
+        setLineas(jornalRows.map((x) => ({ categoria: x.categoria, monto: String(x.monto) })))
+        setMoneda(jornalRows[0].moneda === 'USD' ? 'USD' : 'UYU')
+      } else {
+        setLineas([{ categoria: '', monto: '' }])
+      }
+      // Comprobante: adelantos fechados en el mes (saldados o no). Preview: pendientes hasta fin de mes.
+      const adel = yaReg
+        ? rows.filter((x) => x.es_adelanto && x.fecha >= desde && x.fecha <= finDeMes)
+        : rows.filter((x) => x.es_adelanto && !x.reembolsado)
+      const uyu = adel.filter((x) => x.moneda !== 'USD'); const usd = adel.filter((x) => x.moneda === 'USD')
+      // ids = solo los no saldados, para no re-saldar al reconfirmar (en comprobante quedan vacíos).
+      setAdelUYU({ ids: uyu.filter((x) => !x.reembolsado).map((x) => x.id), total: uyu.reduce((s, x) => s + Number(x.monto), 0) })
+      setAdelUSD({ ids: usd.filter((x) => !x.reembolsado).map((x) => x.id), total: usd.reduce((s, x) => s + Number(x.monto), 0) })
+    })()
     return () => { cancel = true }
-  }, [jornalero, finDeMes])
+  }, [jornalero, desde, finDeMes, marca])
   useEffect(() => { fetchCotizacionBilleteMes(`${anio}-${mes}`).then((r) => { if (r && r.cotizacion > 0) setCot(r.cotizacion) }) }, [anio, mes])
-  // Aviso de duplicado: ya se registró el jornal de este jornalero en este mes.
-  useEffect(() => {
-    if (!jornalero) { setYaRegistrado(false); return }
-    let cancel = false
-    supabase.from('gastos').select('id').eq('jornalero_id', jornalero.id).eq('es_adelanto', false).ilike('descripcion', `%${marca}%`).limit(1)
-      .then(({ data }) => { if (!cancel) setYaRegistrado((data?.length ?? 0) > 0) })
-    return () => { cancel = true }
-  }, [jornalero, marca])
 
   const total = lineas.reduce((s, l) => s + (Number(l.monto) || 0), 0)
   const tc = cot ?? 0
@@ -1044,19 +1056,22 @@ function RegistrarJornalDialog({ jornalero, onCerrar, onOk }: {
           <button type="button" className="text-xs text-oliva-700 underline" onClick={() => setLineas([...lineas, { categoria: '', monto: '' }])}>+ agregar área</button>
         </div>
 
-        <div className="rounded-lg border border-oliva-100 p-3 text-sm space-y-0.5">
+        <div className={`rounded-lg border p-3 text-sm space-y-0.5 ${yaRegistrado ? 'border-oliva-300 bg-oliva-50/60' : 'border-oliva-100'}`}>
+          {yaRegistrado && <div className="text-[11px] uppercase tracking-wide text-oliva-500 mb-1">📎 Comprobante · jornal de {mesNombre}</div>}
           <div className="flex justify-between gap-3"><span>Jornal total</span><span className="tabular-nums">{money(total, moneda)}</span></div>
           {adelUYU.total > 0 && (moneda === 'UYU'
-            ? <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos pendientes</span><span className="tabular-nums">− {money(adelUYU.total)}</span></div>
+            ? <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos {yaRegistrado ? 'del mes' : 'pendientes'}</span><span className="tabular-nums">− {money(adelUYU.total)}</span></div>
             : <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos {money(adelUYU.total)} {cot ? `÷ ${cot}` : ''}</span><span className="tabular-nums">− {money(tc > 0 ? adelUYU.total / tc : 0, 'USD')}</span></div>)}
           {adelUSD.total > 0 && (moneda === 'USD'
-            ? <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos pendientes</span><span className="tabular-nums">− {money(adelUSD.total, 'USD')}</span></div>
+            ? <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos {yaRegistrado ? 'del mes' : 'pendientes'}</span><span className="tabular-nums">− {money(adelUSD.total, 'USD')}</span></div>
             : <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos US$ {Number(adelUSD.total).toLocaleString('es-UY')} {cot ? `× ${cot}` : ''}</span><span className="tabular-nums">− {money(adelUSD.total * tc)}</span></div>)}
-          <div className="flex justify-between gap-3 pt-1 border-t border-oliva-100 font-bold text-oliva-900"><span>Neto a pagar</span><span className="tabular-nums">{money(neto, moneda)}</span></div>
+          <div className="flex justify-between gap-3 pt-1 border-t border-oliva-100 font-bold text-oliva-900"><span>{yaRegistrado ? 'Neto que se pagó' : 'Neto a pagar'}</span><span className="tabular-nums">{money(neto, moneda)}</span></div>
           {hayOtraMoneda && !cot && <div className="text-[11px] text-amber-700">Esperando cotización BCU del mes para convertir los adelantos en otra moneda…</div>}
           {hayOtraMoneda && cot && <div className="text-[10px] text-oliva-500">Adelantos en otra moneda convertidos a la cotización BCU del mes ({cot}).</div>}
         </div>
-        <p className="text-[11px] text-oliva-500">Se registra el jornal por área como gasto; los adelantos pendientes se descuentan del neto y quedan saldados.</p>
+        <p className="text-[11px] text-oliva-500">{yaRegistrado
+          ? <>Este mes <b>ya tiene jornal registrado</b>. El comprobante muestra el reparto guardado y los adelantos del mes que se descontaron (ya saldados).</>
+          : <>Se registra el jornal por área como gasto; los adelantos pendientes se descuentan del neto y quedan saldados.</>}</p>
 
         {yaRegistrado && <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">⚠ Ya hay un jornal registrado para {jornalero.nombre} en {mesNombre} {anio}. Si confirmás, se registra de nuevo (duplicado).</div>}
         {error && <div className="text-sm text-red-700">{error}</div>}
