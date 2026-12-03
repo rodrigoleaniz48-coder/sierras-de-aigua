@@ -676,7 +676,9 @@ function LiquidarSueldoDialog({ socio, onCerrar, onOk }: {
     ;(async () => {
       const [cfg, gs, cats] = await Promise.all([
         supabase.from('sueldos_socio').select('categoria,monto').eq('socio_id', socio.id),
-        supabase.from('gastos').select('id,monto,moneda,reembolsable,reembolsado,es_adelanto,descripcion').eq('socio_id', socio.id).gte('fecha', desde).lte('fecha', hasta),
+        // jornalero_id null: los adelantos de jornaleros (Emiliano/Enrique/etc.) se guardan
+        // con socio_id = quien los registra (el admin); NO deben descontarse de su sueldo.
+        supabase.from('gastos').select('id,monto,moneda,reembolsable,reembolsado,es_adelanto,descripcion').eq('socio_id', socio.id).is('jornalero_id', null).gte('fecha', desde).lte('fecha', hasta),
         supabase.from('categorias_gasto').select('slug,nombre'),
       ])
       if (cancel) return
