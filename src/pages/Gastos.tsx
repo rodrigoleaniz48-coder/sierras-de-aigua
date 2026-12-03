@@ -678,21 +678,29 @@ function LiquidarSueldoDialog({ socio, onCerrar, onOk }: {
         supabase.from('sueldos_socio').select('categoria,monto').eq('socio_id', socio.id),
         // jornalero_id null: los adelantos de jornaleros (Emiliano/Enrique/etc.) se guardan
         // con socio_id = quien los registra (el admin); NO deben descontarse de su sueldo.
-        supabase.from('gastos').select('id,monto,moneda,reembolsable,reembolsado,es_adelanto,descripcion').eq('socio_id', socio.id).is('jornalero_id', null).gte('fecha', desde).lte('fecha', hasta),
+        supabase.from('gastos').select('id,monto,moneda,reembolsable,reembolsado,es_adelanto,categoria,descripcion').eq('socio_id', socio.id).is('jornalero_id', null).gte('fecha', desde).lte('fecha', hasta),
         supabase.from('categorias_gasto').select('slug,nombre'),
       ])
       if (cancel) return
-      setLineas(((cfg.data as { categoria: string; monto: number }[]) ?? []).map((x) => ({ categoria: x.categoria, monto: Number(x.monto) })))
       setCatNombres(new Map(((cats.data as { slug: string; nombre: string }[]) ?? []).map((c) => [c.slug, c.nombre])))
-      const g = (gs.data as { id: number; monto: number; moneda: string; reembolsable: boolean; reembolsado: boolean; es_adelanto: boolean; descripcion: string | null }[]) ?? []
+      const g = (gs.data as { id: number; monto: number; moneda: string; reembolsable: boolean; reembolsado: boolean; es_adelanto: boolean; categoria: string; descripcion: string | null }[]) ?? []
       const esUsd = (x: { moneda: string }) => x.moneda === 'USD'
+      // Filas del sueldo ya registrado este mes (por su marca). Si existen, el diálogo muestra
+      // el COMPROBANTE de lo liquidado (reparto real guardado); si no, el preview desde config.
+      const liqRows = g.filter((x) => !x.es_adelanto && !x.reembolsable && (x.descripcion ?? '').includes(marca))
+      const liq = liqRows.length > 0
+      setYaLiquidado(liq)
+      setLineas(liq
+        ? liqRows.map((x) => ({ categoria: x.categoria, monto: Number(x.monto) }))
+        : ((cfg.data as { categoria: string; monto: number }[]) ?? []).map((x) => ({ categoria: x.categoria, monto: Number(x.monto) })))
       setAdel(g.filter((x) => x.es_adelanto && !esUsd(x)).reduce((s, x) => s + Number(x.monto), 0))
       setAdelUSD(g.filter((x) => x.es_adelanto && esUsd(x)).reduce((s, x) => s + Number(x.monto), 0))
-      const pend = g.filter((x) => x.reembolsable && !x.reembolsado && !esUsd(x))
-      const pendUSD = g.filter((x) => x.reembolsable && !x.reembolsado && esUsd(x))
-      setReembPend({ ids: pend.map((x) => x.id), total: pend.reduce((s, x) => s + Number(x.monto), 0) })
-      setReembPendUSD({ ids: pendUSD.map((x) => x.id), total: pendUSD.reduce((s, x) => s + Number(x.monto), 0) })
-      setYaLiquidado(g.some((x) => (x.descripcion ?? '').includes(marca)))
+      // Reembolsos: para que el comprobante sobreviva a la liquidación contamos TODOS los del mes
+      // (al liquidar quedan reembolsado=true); los ids a marcar como pagados son solo los pendientes.
+      const reemb = g.filter((x) => x.reembolsable && !esUsd(x))
+      const reembUSD = g.filter((x) => x.reembolsable && esUsd(x))
+      setReembPend({ ids: reemb.filter((x) => !x.reembolsado).map((x) => x.id), total: reemb.reduce((s, x) => s + Number(x.monto), 0) })
+      setReembPendUSD({ ids: reembUSD.filter((x) => !x.reembolsado).map((x) => x.id), total: reembUSD.reduce((s, x) => s + Number(x.monto), 0) })
     })()
     // Cotización del dólar billete del mes (BCU) para convertir adelantos/reembolsos en USD.
     fetchCotizacionBilleteMes(`${anio}-${mes}`).then((r) => { if (!cancel && r && r.cotizacion > 0) setCot(r.cotizacion) })
@@ -769,19 +777,21 @@ function LiquidarSueldoDialog({ socio, onCerrar, onOk }: {
           )}
         </div>
 
-        <div className="rounded-lg border border-oliva-100 p-3 text-sm space-y-0.5">
-          <div className="text-[11px] uppercase tracking-wide text-oliva-500 mb-1">Neto a transferir (solo caja)</div>
+        <div className={`rounded-lg border p-3 text-sm space-y-0.5 ${yaLiquidado ? 'border-oliva-300 bg-oliva-50/60' : 'border-oliva-100'}`}>
+          <div className="text-[11px] uppercase tracking-wide text-oliva-500 mb-1">{yaLiquidado ? '📎 Comprobante · neto que se transfirió' : 'Neto a transferir (solo caja)'}</div>
           <div className="flex justify-between gap-3"><span>Sueldo</span><span className="tabular-nums">{money(nominal)}</span></div>
           {adel > 0 && <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos del mes</span><span className="tabular-nums">− {money(adel)}</span></div>}
           {adelUSD > 0 && <div className="flex justify-between gap-3 text-red-700"><span>− Adelantos US$ {Number(adelUSD).toLocaleString('es-UY')} {cot ? `× ${cot}` : ''}</span><span className="tabular-nums">− {money(adelUSD * tc)}</span></div>}
-          {reembPend.total > 0 && <div className="flex justify-between gap-3 text-green-700"><span>+ Reembolsos pendientes</span><span className="tabular-nums">+ {money(reembPend.total)}</span></div>}
+          {reembPend.total > 0 && <div className="flex justify-between gap-3 text-green-700"><span>+ Reembolsos {yaLiquidado ? 'del mes' : 'pendientes'}</span><span className="tabular-nums">+ {money(reembPend.total)}</span></div>}
           {reembPendUSD.total > 0 && <div className="flex justify-between gap-3 text-green-700"><span>+ Reembolsos US$ {Number(reembPendUSD.total).toLocaleString('es-UY')} {cot ? `× ${cot}` : ''}</span><span className="tabular-nums">+ {money(reembPendUSD.total * tc)}</span></div>}
-          <div className="flex justify-between gap-3 pt-1 border-t border-oliva-100 font-bold text-oliva-900"><span>A transferir</span><span className="tabular-nums">{money(neto)}</span></div>
+          <div className="flex justify-between gap-3 pt-1 border-t border-oliva-100 font-bold text-oliva-900"><span>{yaLiquidado ? 'Neto transferido' : 'A transferir'}</span><span className="tabular-nums">{money(neto)}</span></div>
           {hayUSD && !cot && <div className="text-[11px] text-amber-700">Esperando cotización del BCU del mes para convertir los USD…</div>}
           {hayUSD && cot && <div className="text-[10px] text-oliva-500">USD convertidos a la cotización BCU billete del mes ({cot}). Al liquidar vos podés transferir al tipo de cambio real del día.</div>}
         </div>
 
-        <p className="text-[11px] text-oliva-500">Se registra el sueldo <b>exacto</b> ({money(nominal)}) en sus categorías; los adelantos y reembolsos quedan como están (no modifican el sueldo). El neto es solo lo que transferís.</p>
+        <p className="text-[11px] text-oliva-500">{yaLiquidado
+          ? <>Este mes <b>ya fue liquidado</b>. El comprobante reconstruye el cálculo realizado (sueldo registrado − adelantos + reembolsos del mes), aunque los reembolsos ya figuren pagados.</>
+          : <>Se registra el sueldo <b>exacto</b> ({money(nominal)}) en sus categorías; los adelantos y reembolsos quedan como están (no modifican el sueldo). El neto es solo lo que transferís.</>}</p>
 
         {yaLiquidado && <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">⚠ Ya hay un sueldo liquidado para {mesNombre} {anio}. Si confirmás, se registra de nuevo (duplicado).</div>}
         {error && <div className="text-sm text-red-700">{error}</div>}
