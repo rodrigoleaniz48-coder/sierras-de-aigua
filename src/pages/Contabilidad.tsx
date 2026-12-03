@@ -1908,13 +1908,14 @@ function ConciliarVariosDialog({
   const [cargando, setCargando] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [mesFiltro, setMesFiltro] = useState<string>('todos')
 
   const esEgreso = !!mov && Number(mov.debito) > 0
   const movMonto = mov ? Math.abs(esEgreso ? Number(mov.debito) : Number(mov.credito)) : 0
   const monedaCta = cuenta?.moneda ?? 'UYU'
 
   useEffect(() => {
-    setSel(new Set()); setError(null); setCandidatos([])
+    setSel(new Set()); setError(null); setCandidatos([]); setMesFiltro('todos')
     if (!mov) return
     const fechaM = new Date(mov.fecha).getTime()
     setCargando(true)
@@ -1924,7 +1925,14 @@ function ConciliarVariosDialog({
       .finally(() => setCargando(false))
   }, [mov])
 
+  const mesesCand = useMemo(() => [...new Set(candidatos.map((c) => c.fecha.slice(0, 7)))].sort().reverse(), [candidatos])
+
   if (!mov) return null
+
+  const mesLabel = (k: string) => { const [y, m] = k.split('-').map(Number); return `${new Date(y, m - 1, 1).toLocaleString('es-UY', { month: 'long' })} ${y}` }
+  // El filtro de mes solo oculta filas; la selección y el total se mantienen entre meses,
+  // así se puede conciliar un movimiento con registros de meses distintos (pagos diferidos).
+  const visibles = mesFiltro === 'todos' ? candidatos : candidatos.filter((c) => c.fecha.slice(0, 7) === mesFiltro)
 
   const key = (c: CandVarios) => `${c.tipo}-${c.id}`
   const sumSel = candidatos.filter((c) => sel.has(key(c))).reduce((s, c) => s + c.monto, 0)
@@ -1962,13 +1970,23 @@ function ConciliarVariosDialog({
           {sel.size} seleccionado{sel.size === 1 ? '' : 's'} · {money(sumSel, monedaCta === 'USD' ? 'USD' : 'UYU')}
           {sel.size > 0 && (coincide ? ' · coincide ✅' : ` · ${sumSel > movMonto ? 'excede' : 'faltan'} ${money(Math.abs(movMonto - sumSel), monedaCta === 'USD' ? 'USD' : 'UYU')}`)}
         </div>
+        {mesesCand.length > 1 && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <label className="text-xs text-oliva-600 shrink-0">Ver mes:</label>
+            <select className="input text-sm py-1" value={mesFiltro} onChange={(e) => setMesFiltro(e.target.value)}>
+              <option value="todos">Todos los meses ({candidatos.length})</option>
+              {mesesCand.map((k) => <option key={k} value={k}>{mesLabel(k)} ({candidatos.filter((c) => c.fecha.slice(0, 7) === k).length})</option>)}
+            </select>
+            <span className="text-[11px] text-oliva-500">La selección se mantiene al cambiar de mes (podés mezclar meses).</span>
+          </div>
+        )}
         {error && <div className="text-sm text-red-700">{error}</div>}
         <div className="max-h-[45vh] overflow-y-auto rounded-lg border border-oliva-100 divide-y divide-oliva-100/70">
           {cargando ? (
             <div className="px-3 py-4 text-sm text-oliva-500">Buscando…</div>
-          ) : candidatos.length === 0 ? (
-            <div className="px-3 py-4 text-sm text-oliva-500">No hay {esEgreso ? 'gastos' : 'ventas ni ingresos'} sin conciliar en {monedaCta}.</div>
-          ) : candidatos.map((c) => (
+          ) : visibles.length === 0 ? (
+            <div className="px-3 py-4 text-sm text-oliva-500">No hay {esEgreso ? 'gastos' : 'ventas ni ingresos'} sin conciliar{mesFiltro === 'todos' ? ` en ${monedaCta}` : ' en ese mes'}.</div>
+          ) : visibles.map((c) => (
             <label key={key(c)} className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-oliva-50 cursor-pointer">
               <input type="checkbox" className="h-4 w-4 accent-oliva-700" checked={sel.has(key(c))} onChange={() => toggle(key(c))} />
               {!esEgreso && <span className="text-[10px] uppercase tracking-wide rounded-full px-1.5 py-[1px] bg-oliva-100 text-oliva-700 shrink-0">{c.tipo}</span>}
