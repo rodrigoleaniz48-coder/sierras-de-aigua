@@ -1987,12 +1987,12 @@ function ConciliarVariosDialog({
           ) : visibles.length === 0 ? (
             <div className="px-3 py-4 text-sm text-oliva-500">No hay {esEgreso ? 'gastos' : 'ventas ni ingresos'} sin conciliar{mesFiltro === 'todos' ? ` en ${monedaCta}` : ' en ese mes'}.</div>
           ) : visibles.map((c) => (
-            <label key={key(c)} className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-oliva-50 cursor-pointer">
-              <input type="checkbox" className="h-4 w-4 accent-oliva-700" checked={sel.has(key(c))} onChange={() => toggle(key(c))} />
-              {!esEgreso && <span className="text-[10px] uppercase tracking-wide rounded-full px-1.5 py-[1px] bg-oliva-100 text-oliva-700 shrink-0">{c.tipo}</span>}
-              <span className="tabular-nums text-oliva-500 shrink-0">{c.fecha.slice(5)}</span>
-              <span className="flex-1 truncate text-oliva-800">{c.etiqueta}</span>
-              <span className="tabular-nums text-oliva-900 shrink-0">{money(c.monto, monedaCta === 'USD' ? 'USD' : 'UYU')}</span>
+            <label key={key(c)} className="flex items-start gap-2 px-3 py-2 text-sm hover:bg-oliva-50 cursor-pointer">
+              <input type="checkbox" className="h-4 w-4 accent-oliva-700 mt-0.5 shrink-0" checked={sel.has(key(c))} onChange={() => toggle(key(c))} />
+              {!esEgreso && <span className="text-[10px] uppercase tracking-wide rounded-full px-1.5 py-[1px] bg-oliva-100 text-oliva-700 shrink-0 mt-0.5">{c.tipo}</span>}
+              <span className="tabular-nums text-oliva-500 shrink-0 mt-0.5">{c.fecha.slice(5)}</span>
+              <span className="flex-1 min-w-0 break-words text-oliva-800">{c.etiqueta}</span>
+              <span className="tabular-nums text-oliva-900 shrink-0 mt-0.5">{money(c.monto, monedaCta === 'USD' ? 'USD' : 'UYU')}</span>
             </label>
           ))}
         </div>
@@ -2125,11 +2125,11 @@ function ConciliarConExistenteDialog({
                 type="button"
                 disabled={guardando}
                 onClick={() => enlazar(c)}
-                className={`w-full flex items-center gap-2 px-3 py-2 text-left text-sm hover:bg-oliva-50 ${exacto ? 'bg-green-50/60' : ''}`}
+                className={`w-full flex items-start gap-2 px-3 py-2 text-left text-sm hover:bg-oliva-50 ${exacto ? 'bg-green-50/60' : ''}`}
               >
-                <span className="text-[10px] uppercase tracking-wide rounded-full px-2 py-[1px] bg-oliva-100 text-oliva-700 shrink-0">{c.tipo}</span>
-                <span className="tabular-nums text-oliva-500 shrink-0">{c.fecha.slice(5)}</span>
-                <span className="flex-1 truncate text-oliva-800">{c.etiqueta}</span>
+                <span className="text-[10px] uppercase tracking-wide rounded-full px-2 py-[1px] bg-oliva-100 text-oliva-700 shrink-0 mt-0.5">{c.tipo}</span>
+                <span className="tabular-nums text-oliva-500 shrink-0 mt-0.5">{c.fecha.slice(5)}</span>
+                <span className="flex-1 min-w-0 break-words text-oliva-800">{c.etiqueta}</span>
                 {exacto && <span className="text-[10px] text-green-700 shrink-0">monto exacto</span>}
                 <span className="tabular-nums text-oliva-900 shrink-0">{money(c.monto, monedaCta === 'USD' ? 'USD' : 'UYU')}</span>
               </button>
