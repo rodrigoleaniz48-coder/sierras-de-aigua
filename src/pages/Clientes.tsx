@@ -28,6 +28,7 @@ export function Clientes() {
   const [q, setQ] = useState('')
   const [tipo, setTipo] = useState<string>('todos')
   const [segmento, setSegmento] = useState<Segmento>('todos')
+  const [contactoWP, setContactoWP] = useState<ContactoWPFiltro>('todos')
   const [orden, setOrden] = useState<OrdenClientes>('nombre')
   const location = useLocation()
   const navigate = useNavigate()
@@ -123,6 +124,20 @@ export function Clientes() {
     return m
   }, [clientes, statsPorCliente, esGonzalo, perfil?.id])
 
+  // Conteo de contacto por WhatsApp (para el filtro)
+  const conteoWP = useMemo(() => {
+    const m = { contactados: 0, sin_convertir: 0, convirtieron: 0 }
+    for (const c of clientes) {
+      if (esGonzalo && c.socio_asignado && c.socio_asignado !== perfil?.id) continue
+      const cwp = estadoContactoWP(c.ultimo_contacto_wp, statsPorCliente.get(c.id)?.ultimaCompra)
+      if (!cwp) continue
+      m.contactados++
+      if (cwp.estado === 'convirtio') m.convirtieron++
+      else m.sin_convertir++
+    }
+    return m
+  }, [clientes, statsPorCliente, esGonzalo, perfil?.id])
+
   const filtrados = useMemo(() => {
     const t = q.trim().toLowerCase()
     const arr = clientes.filter((c) => {
@@ -132,6 +147,12 @@ export function Clientes() {
       if (segmento !== 'todos') {
         const st = statsPorCliente.get(c.id)
         if (segmentoDe(st) !== segmento) return false
+      }
+      if (contactoWP !== 'todos') {
+        const cwp = estadoContactoWP(c.ultimo_contacto_wp, statsPorCliente.get(c.id)?.ultimaCompra)
+        if (contactoWP === 'contactados' && !cwp) return false
+        if (contactoWP === 'sin_convertir' && (!cwp || cwp.estado !== 'contactado')) return false
+        if (contactoWP === 'convirtieron' && (!cwp || cwp.estado !== 'convirtio')) return false
       }
       if (!t) return true
       return (
@@ -152,7 +173,7 @@ export function Clientes() {
     else if (orden === 'total') arr.sort((a, b) => (statsPorCliente.get(b.id)?.total ?? 0) - (statsPorCliente.get(a.id)?.total ?? 0))
     else arr.sort((a, b) => a.nombre.localeCompare(b.nombre))
     return arr
-  }, [clientes, q, tipo, segmento, statsPorCliente, orden, esGonzalo, perfil?.id])
+  }, [clientes, q, tipo, segmento, contactoWP, statsPorCliente, orden, esGonzalo, perfil?.id])
 
   async function eliminarCliente(c: Cliente) {
     const { error } = await supabase.from('clientes').delete().eq('id', c.id)
@@ -197,7 +218,7 @@ export function Clientes() {
             className="sm:hidden text-sm px-3 py-2 rounded-lg border border-oliva-200 bg-white text-oliva-700 hover:bg-oliva-50 whitespace-nowrap"
             onClick={() => setFiltrosAbiertos((v) => !v)}
           >
-            Filtros {filtrosAbiertos ? '▲' : '▾'}{(tipo !== 'todos' || segmento !== 'todos' || orden !== 'nombre') ? ' •' : ''}
+            Filtros {filtrosAbiertos ? '▲' : '▾'}{(tipo !== 'todos' || segmento !== 'todos' || contactoWP !== 'todos' || orden !== 'nombre') ? ' •' : ''}
           </button>
           <div className="hidden sm:block text-xs text-oliva-600 whitespace-nowrap">
             {filtrados.length} / {clientes.length}
@@ -217,6 +238,12 @@ export function Clientes() {
           <option value="en_riesgo">En riesgo (60–120 días) · {conteoPorSegmento.en_riesgo ?? 0}</option>
           <option value="perdidos">Perdidos (&gt; 180 días) · {conteoPorSegmento.perdidos ?? 0}</option>
           <option value="nunca">Nunca compró · {conteoPorSegmento.nunca ?? 0}</option>
+        </select>
+        <select className="input w-56" value={contactoWP} onChange={(e) => setContactoWP(e.target.value as ContactoWPFiltro)} title="Filtrar por contacto de WhatsApp">
+          <option value="todos">Contacto WhatsApp: todos</option>
+          <option value="contactados">📱 Contactados por WhatsApp · {conteoWP.contactados}</option>
+          <option value="sin_convertir">📱 Contactados sin comprar · {conteoWP.sin_convertir}</option>
+          <option value="convirtieron">✓ Convirtieron (compraron) · {conteoWP.convirtieron}</option>
         </select>
         <select className="input w-44" value={orden} onChange={(e) => setOrden(e.target.value as OrdenClientes)} title="Ordenar por">
           <option value="nombre">Orden: nombre</option>
@@ -430,6 +457,7 @@ export function Clientes() {
 
 type Segmento = 'todos' | 'nuevos' | 'recientes' | 'frec_activos' | 'frec_inactivos' | 'en_riesgo' | 'perdidos' | 'nunca'
 type OrdenClientes = 'nombre' | 'ultima' | 'compras' | 'total'
+type ContactoWPFiltro = 'todos' | 'contactados' | 'sin_convertir' | 'convirtieron'
 
 function segmentoDe(st: EstadisticasCliente | undefined): Segmento {
   if (!st || st.compras === 0) return 'nunca'
