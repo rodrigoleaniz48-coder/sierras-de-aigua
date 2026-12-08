@@ -161,6 +161,13 @@ export function Clientes() {
     cargar()
   }
 
+  // Quitar la marca de contacto por WhatsApp (p. ej. si no se llegó a enviar el mensaje)
+  async function quitarContactoWP(c: Cliente) {
+    setClientes((prev) => prev.map((x) => x.id === c.id ? { ...x, ultimo_contacto_wp: null } : x))
+    const { error } = await supabase.from('clientes').update({ ultimo_contacto_wp: null }).eq('id', c.id)
+    if (error) cargar() // revertir con datos reales si falló
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -285,11 +292,42 @@ export function Clientes() {
                     </td>
                     <td className="py-2 px-4 font-medium text-oliva-900">
                       <div>{c.nombre}</div>
-                      {seg !== 'todos' && seg !== 'nunca' && (
-                        <span className={`inline-block mt-0.5 text-[10px] uppercase tracking-wide rounded-full px-1.5 py-[1px] ${badgeSegmento(seg)}`}>
-                          {etiquetaSegmento(seg)}
-                        </span>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                        {seg !== 'todos' && seg !== 'nunca' && (
+                          <span className={`inline-block text-[10px] uppercase tracking-wide rounded-full px-1.5 py-[1px] ${badgeSegmento(seg)}`}>
+                            {etiquetaSegmento(seg)}
+                          </span>
+                        )}
+                        {(() => {
+                          const cwp = estadoContactoWP(c.ultimo_contacto_wp, st?.ultimaCompra)
+                          if (!cwp) return null
+                          if (cwp.estado === 'convirtio') {
+                            return (
+                              <span className="inline-block text-[10px] rounded-full px-1.5 py-[1px] bg-green-100 text-green-800" title="Compró después del contacto por WhatsApp">
+                                ✓ convirtió
+                              </span>
+                            )
+                          }
+                          return (
+                            <span
+                              className="inline-flex items-center gap-1 text-[10px] rounded-full px-1.5 py-[1px] bg-[#25D366]/15 text-green-800"
+                              title={`Contactado por WhatsApp ${cwp.dias <= 0 ? 'hoy' : `hace ${cwp.dias} día${cwp.dias === 1 ? '' : 's'}`}`}
+                            >
+                              📱 {cwp.dias <= 0 ? 'hoy' : `hace ${cwp.dias}d`}
+                              {puedeEscribir && (
+                                <button
+                                  type="button"
+                                  className="ml-0.5 text-green-700/70 hover:text-red-700 leading-none"
+                                  title="Quitar la marca de contacto"
+                                  onClick={(e) => { e.stopPropagation(); quitarContactoWP(c) }}
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </span>
+                          )
+                        })()}
+                      </div>
                     </td>
                     <td className="py-2 px-4">
                       <span className={`text-[11px] uppercase tracking-wide rounded-full px-2 py-[1px] ${badgeTipo(c.tipo)}`}>
@@ -366,6 +404,7 @@ export function Clientes() {
         abierto={enviarWAAbierto}
         clientes={clientes.filter((c) => seleccion.has(c.id))}
         onCerrar={() => setEnviarWAAbierto(false)}
+        onContactoCambiado={cargar}
       />
 
       <ClienteDialog
@@ -407,6 +446,22 @@ function segmentoDe(st: EstadisticasCliente | undefined): Segmento {
   if (compras >= 3 && d <= 60) return 'frec_activos'
   if (d <= 30) return 'recientes'
   return 'todos'
+}
+
+// Fecha local YYYY-MM-DD de un timestamp ISO (para comparar contra ventas.fecha, que es date local)
+function fechaLocalDeTs(ts: string): string {
+  const d = new Date(ts)
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), dd = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${dd}`
+}
+// Estado del contacto por WhatsApp: null (sin contacto), 'convirtio' (compró después) o dias transcurridos
+function estadoContactoWP(ts: string | null | undefined, ultimaCompra: string | null | undefined):
+  { estado: 'convirtio' } | { estado: 'contactado'; dias: number } | null {
+  if (!ts) return null
+  const fContacto = fechaLocalDeTs(ts)
+  if (ultimaCompra && ultimaCompra >= fContacto) return { estado: 'convirtio' }
+  const dias = Math.floor((Date.now() - new Date(ts).getTime()) / 86400000)
+  return { estado: 'contactado', dias: Math.max(0, dias) }
 }
 
 function etiquetaSegmento(s: Segmento): string {

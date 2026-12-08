@@ -2,7 +2,21 @@ import { useEffect, useMemo, useState } from 'react'
 import { Dialog } from './Dialog'
 import { normalizarTelWA } from '../lib/config'
 import { useAuth } from '../lib/auth'
+import { supabase } from '../lib/supabase'
 import type { Cliente } from './ClienteDialog'
+
+// Dias transcurridos desde una fecha/hora ISO (para "contactado hace Xd")
+function diasDesde(ts: string | null | undefined): number | null {
+  if (!ts) return null
+  const d = new Date(ts)
+  if (isNaN(d.getTime())) return null
+  return Math.floor((Date.now() - d.getTime()) / 86400000)
+}
+function etiquetaHace(dias: number): string {
+  if (dias <= 0) return 'hoy'
+  if (dias === 1) return 'ayer'
+  return `hace ${dias}d`
+}
 
 interface Plantilla { id: string; nombre: string; texto: string }
 
@@ -76,11 +90,13 @@ function renderMensaje(texto: string, nombre: string, socio: string): string {
 }
 
 export function EnviarWhatsAppDialog({
-  abierto, clientes, onCerrar,
+  abierto, clientes, onCerrar, onContactoCambiado,
 }: {
   abierto: boolean
   clientes: Cliente[]
   onCerrar: () => void
+  /** Se llama cuando se marca o quita un contacto por WhatsApp en la base, para que el padre recargue. */
+  onContactoCambiado?: () => void
 }) {
   const { perfil } = useAuth()
   const socioNombre = (perfil?.nombre ?? '').split(' ')[0] || 'Sierras de Aiguá'
@@ -168,11 +184,26 @@ export function EnviarWhatsAppDialog({
   const totalEnviados = filas.filter((f) => f.ya).length
   const totalPendientes = totalConTel - totalEnviados
 
-  function abrirWA(id: number, url: string) {
+  async function abrirWA(id: number, url: string) {
     // Abrir en misma pestaña para el usuario copie/reciba WhatsApp Web/mobile app
     window.open(url, '_blank', 'noopener')
     marcarEnviado(id)
     setEnviados((prev) => new Set(prev).add(id))
+    // Registrar contacto por WhatsApp en la base (campana de recuperacion, persistente).
+    const { error } = await supabase
+      .from('clientes')
+      .update({ ultimo_contacto_wp: new Date().toISOString() })
+      .eq('id', id)
+    if (!error) onContactoCambiado?.()
+  }
+
+  // Quitar la marca de contacto (si al final no se envio el mensaje)
+  async function quitarContacto(id: number) {
+    const { error } = await supabase
+      .from('clientes')
+      .update({ ultimo_contacto_wp: null })
+      .eq('id', id)
+    if (!error) onContactoCambiado?.()
   }
 
   const preview = filas[0] ? renderMensaje(texto, filas[0].c.nombre, socioNombre) : renderMensaje(texto, 'Nombre', socioNombre)
@@ -289,6 +320,15 @@ export function EnviarWhatsAppDialog({
                     <td className="py-2 px-3">
                       <div className="font-medium text-oliva-900">{c.nombre}</div>
                       {c.localidad && <div className="text-[11px] text-oliva-500">{c.localidad}</div>}
+                      {c.ultimo_contacto_wp && (
+                        <div className="text-[11px] text-green-700 mt-0.5">
+                          📱 contactado {etiquetaHace(diasDesde(c.ultimo_contacto_wp) ?? 0)}
+                          {' · '}
+                          <button type="button" className="underline hover:text-red-700" onClick={() => quitarContacto(c.id)}>
+                            quitar
+                          </button>
+                        </div>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-oliva-700 text-xs">{c.whatsapp ?? c.telefono ?? <span className="text-red-700">— sin teléfono —</span>}</td>
                     <td className="py-2 px-3 text-right">

@@ -21,6 +21,7 @@ export interface Cliente {
   notas: string | null
   lista_precios_id: number | null
   creado_en?: string
+  ultimo_contacto_wp?: string | null
 }
 
 export interface Socio { id: string; nombre: string }
