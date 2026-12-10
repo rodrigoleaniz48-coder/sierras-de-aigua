@@ -56,7 +56,7 @@ export function App() {
             <Route
               path="contabilidad"
               element={
-                <ProtectedRoute roles={['admin']}>
+                <ProtectedRoute roles={['admin', 'contador']}>
                   <Contabilidad />
                 </ProtectedRoute>
               }
@@ -64,7 +64,7 @@ export function App() {
             <Route
               path="admin"
               element={
-                <ProtectedRoute roles={['admin']}>
+                <ProtectedRoute roles={['admin', 'contador']}>
                   <Admin />
                 </ProtectedRoute>
               }

@@ -67,6 +67,8 @@ interface Cliente { id: number; nombre: string; tipo?: string; telefono?: string
 export function Contabilidad() {
   const { perfil } = useAuth()
   const veTodos = !!perfil?.ve_todos_gastos
+  // El contador entra en modo solo lectura (ve_todos_gastos queda false a proposito).
+  const soloLectura = perfil?.rol === 'contador'
   const [tab, setTabState] = useState<Tab>(() => {
     try {
       const s = sessionStorage.getItem('contabilidad_tab')
@@ -101,7 +103,7 @@ export function Contabilidad() {
     })
   }, [])
 
-  if (!veTodos) {
+  if (!veTodos && !soloLectura) {
     return (
       <div className="card p-6 text-sm text-oliva-700">
         Esta sección es solo para administración. Si necesitás acceso, hablá con Rodrigo.
@@ -119,7 +121,7 @@ export function Contabilidad() {
       </div>
 
       <div className="flex gap-1 border-b border-oliva-100 overflow-x-auto">
-        {(['resultados', 'conciliacion', 'mail'] as Tab[]).map((t) => (
+        {(soloLectura ? ['resultados', 'conciliacion'] as Tab[] : ['resultados', 'conciliacion', 'mail'] as Tab[]).map((t) => (
           <button
             key={t}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition ${
@@ -1199,6 +1201,9 @@ interface Sugerencia {
 }
 
 function Conciliacion() {
+  const { perfil } = useAuth()
+  // El contador ve la conciliación pero no concilia ni carga movimientos (solo lectura).
+  const soloLectura = perfil?.rol === 'contador'
   const hoy = new Date()
   // El filtro (cuenta/mes/año) se recuerda en localStorage para no perderlo al
   // cambiar de pestaña — los movimientos pueden ser de un mes distinto al actual.
@@ -1466,10 +1471,12 @@ function Conciliacion() {
         <div className="text-sm text-oliva-700">
           {movs.length} movimientos · <b>{conciliados.length}</b> conciliados · <b className="text-red-700">{pendientes.length}</b> pendientes
         </div>
+        {!soloLectura && (
         <div className="flex gap-2">
           <button className="btn-secondary" onClick={abrirRevision} disabled={pendientes.length === 0}>🚦 Revisar automática</button>
           <button className="btn-primary" onClick={() => setCargarAbierto(true)}>+ Cargar movimientos del banco</button>
         </div>
+        )}
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1538,7 +1545,9 @@ function Conciliacion() {
                       )}
                     </td>
                     <td className="py-2 px-3 text-right whitespace-nowrap">
-                      {conciliado || m.es_transferencia_interna ? (
+                      {soloLectura ? (
+                        <span className="text-oliva-300">—</span>
+                      ) : conciliado || m.es_transferencia_interna ? (
                         <button className="text-xs text-oliva-700 underline" onClick={() => desconciliar(m)}>Desconciliar</button>
                       ) : (
                         <div className="flex gap-2 justify-end flex-wrap">

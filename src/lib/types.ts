@@ -1,4 +1,4 @@
-export type Rol = 'admin' | 'ventas' | 'marketing' | 'campo'
+export type Rol = 'admin' | 'ventas' | 'marketing' | 'campo' | 'contador'
 
 export interface Perfil {
   id: string

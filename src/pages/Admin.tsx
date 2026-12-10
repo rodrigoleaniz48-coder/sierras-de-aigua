@@ -44,6 +44,8 @@ export function Admin() {
   const { perfil } = useAuth()
   const nombreLower = (perfil?.nombre ?? '').toLowerCase()
   const puedeEditarMargenes = nombreLower.includes('rodrigo') || nombreLower.includes('santi')
+  // El contador entra en modo solo lectura: ve el catalogo y puede bajar el backup, pero no edita.
+  const soloLectura = perfil?.rol === 'contador'
 
   const [productos, setProductos] = useState<Producto[]>([])
   const [presentaciones, setPresentaciones] = useState<Presentacion[]>([])
@@ -182,14 +184,16 @@ export function Admin() {
           </p>
         </div>
         <div className="flex gap-1.5 flex-wrap">
+          {(puedeEditarMargenes || soloLectura) && (
+            <button
+              type="button"
+              className="text-xs font-semibold text-oliva-700 hover:text-oliva-900 hover:bg-oliva-100 rounded-md px-2.5 py-1.5 transition"
+              onClick={() => setBackupAbierto(true)}
+              title="Descargar backup en Excel"
+            >📥 Backup</button>
+          )}
           {puedeEditarMargenes && (
             <>
-              <button
-                type="button"
-                className="text-xs font-semibold text-oliva-700 hover:text-oliva-900 hover:bg-oliva-100 rounded-md px-2.5 py-1.5 transition"
-                onClick={() => setBackupAbierto(true)}
-                title="Descargar backup en Excel"
-              >📥 Backup</button>
               <button
                 type="button"
                 className="text-xs font-semibold text-oliva-700 hover:text-oliva-900 hover:bg-oliva-100 rounded-md px-2.5 py-1.5 transition"
@@ -209,7 +213,7 @@ export function Admin() {
               >⚙️ Costo aceite</button>
             </>
           )}
-          <button className="btn-primary text-xs px-3 py-1.5" onClick={() => setNuevoProd(true)}>+ Nuevo producto</button>
+          {!soloLectura && <button className="btn-primary text-xs px-3 py-1.5" onClick={() => setNuevoProd(true)}>+ Nuevo producto</button>}
         </div>
       </div>
 
@@ -312,7 +316,7 @@ export function Admin() {
                                   <td className="py-2 pr-2 text-right tabular-nums">{Number(x.iva_pct)}%</td>
                                   <td className="py-2 pr-2 text-right tabular-nums">{x.stock_minimo}</td>
                                   <td className="py-2 pr-1 text-right">
-                                    <button className="text-xs text-oliva-700 underline hover:text-oliva-900" onClick={() => setEditandoPres(x)}>Editar</button>
+                                    {!soloLectura && <button className="text-xs text-oliva-700 underline hover:text-oliva-900" onClick={() => setEditandoPres(x)}>Editar</button>}
                                   </td>
                                 </tr>
                               )
@@ -324,6 +328,7 @@ export function Admin() {
                         )}
                       </div>
                     )}
+                    {!soloLectura && (
                     <div className="flex gap-2 flex-wrap items-center">
                       <button className="btn-secondary" onClick={() => setNuevaPresProd(p.id)}>+ Nueva presentación</button>
                       <button className="btn-secondary" onClick={async () => { await supabase.from('productos').update({ activo: !p.activo }).eq('id', p.id); cargar() }}>
@@ -336,6 +341,7 @@ export function Admin() {
                         if (error) alert('No se pudo eliminar: ' + error.message); else cargar()
                       }}>Eliminar producto</button>
                     </div>
+                    )}
                   </div>
                 )}
               </div>

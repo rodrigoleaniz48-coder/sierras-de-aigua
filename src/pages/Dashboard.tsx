@@ -28,6 +28,8 @@ export function Dashboard() {
   const puedeVender = puede(['admin', 'ventas'])
   // Empleados de campo (Emiliano) no ven el Inicio: van directo a Pendientes.
   if (perfil && perfil.rol === 'campo') return <Navigate to="/pendientes" replace />
+  // El contador no usa el Inicio operativo: va directo a Contabilidad.
+  if (perfil && perfil.rol === 'contador') return <Navigate to="/contabilidad" replace />
 
   const [r, setR] = useState<Resumen>({
     totalMes: 0, cantVentasMes: 0, totalMesAnterior: 0, litrosAceiteMes: 0,

@@ -33,9 +33,9 @@ export function BottomNav({ onAbrirMas }: { onAbrirMas: () => void }) {
     { to: '/',         label: 'Inicio',   icon: IconHome,     roles: ['admin', 'ventas', 'marketing'] },
     { to: '/clientes', label: 'Clientes', icon: IconClientes, roles: ['admin', 'ventas', 'marketing'] },
     // slot 3: Ventas elevada (se renderea aparte)
-    { to: '/finanzas', label: 'Finanzas', icon: IconFinanzas, roles: ['admin', 'ventas', 'marketing'] },
+    { to: '/finanzas', label: 'Finanzas', icon: IconFinanzas, roles: ['admin', 'ventas', 'marketing', 'contador'] },
     { to: '/stock',    label: 'Stock',    icon: IconStock,    roles: ['admin', 'ventas', 'marketing'] },
-    { label: 'Más',    icon: IconMas,     roles: ['admin', 'ventas', 'marketing', 'campo'], onClick: onAbrirMas },
+    { label: 'Más',    icon: IconMas,     roles: ['admin', 'ventas', 'marketing', 'campo', 'contador'], onClick: onAbrirMas },
   ]
   const puedeVerVentas = !perfil || ['admin', 'ventas'].includes(perfil.rol)
   const visibles = flatTab.filter((t) => !perfil || t.roles.includes(perfil.rol))

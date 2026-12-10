@@ -32,6 +32,8 @@ export function IngresosPanel() {
   const { session, perfil } = useAuth()
   const soyYo = session?.user.id ?? ''
   const puedeEditarCat = esAdmin(perfil?.nombre)
+  // El contador ve los ingresos pero no los modifica (solo lectura).
+  const soloLectura = perfil?.rol === 'contador'
 
   const [ingresos, setIngresos] = useState<Ingreso[]>([])
   const [categorias, setCategorias] = useState<Categoria[]>([])
@@ -106,10 +108,12 @@ export function IngresosPanel() {
               🏷️ Categorías
             </button>
           )}
+          {!soloLectura && (
           <button className="btn-primary" onClick={() => setNuevo(true)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 5v14M5 12h14" /></svg>
             Nuevo ingreso
           </button>
+          )}
         </div>
       </div>
 
@@ -192,6 +196,7 @@ export function IngresosPanel() {
         socios={socios}
         cuentas={cuentas}
         soyYo={soyYo}
+        soloLectura={soloLectura}
         onCerrar={() => { setNuevo(false); setEditando(null) }}
         onOk={() => { setNuevo(false); setEditando(null); cargar() }}
         onEliminar={eliminar}
@@ -207,13 +212,14 @@ export function IngresosPanel() {
   )
 }
 
-function IngresoDialog({ abierto, editar, categorias, socios, cuentas, soyYo, onCerrar, onOk, onEliminar }: {
+function IngresoDialog({ abierto, editar, categorias, socios, cuentas, soyYo, soloLectura = false, onCerrar, onOk, onEliminar }: {
   abierto: boolean
   editar: Ingreso | null
   categorias: Categoria[]
   socios: Socio[]
   cuentas: CuentaBancaria[]
   soyYo: string
+  soloLectura?: boolean
   onCerrar: () => void
   onOk: () => void
   onEliminar: (id: number) => Promise<void>
@@ -290,6 +296,7 @@ function IngresoDialog({ abierto, editar, categorias, socios, cuentas, soyYo, on
   return (
     <Dialog abierto={abierto} onCerrar={onCerrar} titulo={editar ? `Ingreso #${editar.id}` : 'Nuevo ingreso'} ancho="md">
       <form onSubmit={guardar} className="space-y-4">
+        <fieldset disabled={soloLectura} className="space-y-4 min-w-0 border-0 p-0 m-0">
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="label">Fecha</label>
@@ -346,9 +353,10 @@ function IngresoDialog({ abierto, editar, categorias, socios, cuentas, soyYo, on
           <label className="label">Descripción (opcional)</label>
           <input className="input" value={descripcion} onChange={(e) => setDescripcion(e.target.value)} placeholder="ej. tickets evento HEAT, arrendamiento Pardie 1/2" />
         </div>
+        </fieldset>
         {error && <div className="text-sm text-red-700">{error}</div>}
 
-        {editar && (
+        {editar && !soloLectura && (
           <div className="border-t border-oliva-100 pt-3">
             {confirmEliminar ? (
               <div className="rounded-lg bg-red-50 border border-red-200 p-3 space-y-2">
@@ -367,8 +375,8 @@ function IngresoDialog({ abierto, editar, categorias, socios, cuentas, soyYo, on
         )}
 
         <div className="flex justify-end gap-2 pt-2">
-          <button type="button" className="btn-secondary" onClick={onCerrar}>Cancelar</button>
-          <button type="submit" className="btn-primary" disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar'}</button>
+          <button type="button" className="btn-secondary" onClick={onCerrar}>{soloLectura ? 'Cerrar' : 'Cancelar'}</button>
+          {!soloLectura && <button type="submit" className="btn-primary" disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar'}</button>}
         </div>
       </form>
     </Dialog>

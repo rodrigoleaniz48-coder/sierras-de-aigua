@@ -151,6 +151,8 @@ export function Gastos() {
   const { session, perfil } = useAuth()
   const veTodos = !!perfil?.ve_todos_gastos
   const soyYo = session?.user.id ?? ''
+  // El contador ve todo pero no puede registrar ni liquidar nada (solo lectura).
+  const soloLectura = perfil?.rol === 'contador'
 
   const [gastos, setGastos] = useState<Gasto[]>([])
   const [socios, setSocios] = useState<Socio[]>([])
@@ -318,7 +320,7 @@ export function Gastos() {
               🏷️ Categorías
             </button>
           )}
-          <button className="btn-primary" onClick={() => setNuevo(true)}>+ Nuevo gasto / adelanto</button>
+          {!soloLectura && <button className="btn-primary" onClick={() => setNuevo(true)}>+ Nuevo gasto / adelanto</button>}
         </div>
       </div>
 
@@ -510,7 +512,7 @@ export function Gastos() {
             </div>
           )}
 
-          {pendCant > 0 && (
+          {pendCant > 0 && !soloLectura && (
             <div className="mt-3 pt-3 border-t border-oliva-200">
               {!esConfirm ? (
                 <button
