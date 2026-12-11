@@ -228,6 +228,8 @@ export function Stock() {
           tanquePorId={tanquePorId}
           ubicPorId={ubicPorId}
           perfiles={perfiles}
+          puedeEscribir={puedeEscribir}
+          onCambio={cargar}
         />
       )}
 
@@ -581,6 +583,7 @@ function EnvasadoView({
 
 function MovimientosView({
   movsStock, movsGranel, traslados, itemsTraslado, stock, presPorId, prodPorId, tanquePorId, ubicPorId, perfiles,
+  puedeEscribir, onCambio,
 }: {
   movsStock: MovStock[]
   movsGranel: MovGranel[]
@@ -592,15 +595,19 @@ function MovimientosView({
   tanquePorId: Map<number, Tanque>
   ubicPorId: Map<number, Ubicacion>
   perfiles: Perfil[]
+  puedeEscribir: boolean
+  onCambio: () => void
 }) {
   const stockPorId = useMemo(() => new Map(stock.map((s) => [s.id, s])), [stock])
   const nombrePorUsr = useMemo(() => new Map(perfiles.map((p) => [p.id, p.nombre])), [perfiles])
   const usrLabel = (id: string | null | undefined): string => id ? (nombrePorUsr.get(id) ?? '?') : '—'
+  // Retiro de granel que un admin puede corregir (cambiar tipo/nota) o anular (devolver litros).
+  const [corregir, setCorregir] = useState<MovGranel | null>(null)
 
   type Row = {
     key: string; fecha: string; tipo: string; que: string
     detalle: string; cantidad: string; nota: string | null; scope: 'granel' | 'envasado' | 'traslado'
-    usuario: string
+    usuario: string; granel?: MovGranel
   }
 
   function tanqueLabel(id: number | null): string | null {
@@ -625,7 +632,7 @@ function MovimientosView({
       return {
         key: `g${m.id}`, fecha: m.fecha, tipo: m.tipo, que: 'granel',
         detalle, cantidad: `${Number(m.litros).toString()} L`, nota: m.nota, scope: 'granel',
-        usuario: usrLabel(m.usuario_id),
+        usuario: usrLabel(m.usuario_id), granel: m,
       }
     })
     const st: Row[] = movsStock.map((m) => {
@@ -676,6 +683,7 @@ function MovimientosView({
             <th className="py-2 px-4 text-right">Cantidad</th>
             <th className="py-2 px-4">Usuario</th>
             <th className="py-2 px-4">Nota</th>
+            {puedeEscribir && <th className="py-2 px-4"></th>}
           </tr>
         </thead>
         <tbody>
@@ -690,16 +698,151 @@ function MovimientosView({
               <td className={`py-2 px-4 text-right tabular-nums font-medium ${r.cantidad.startsWith('-') ? 'text-red-700' : 'text-oliva-900'}`}>{r.cantidad}</td>
               <td className="py-2 px-4 text-xs text-oliva-700 whitespace-nowrap">{r.usuario}</td>
               <td className="py-2 px-4 text-oliva-600 truncate max-w-[240px]">{r.nota ?? ''}</td>
+              {puedeEscribir && (
+                <td className="py-2 px-4 text-right whitespace-nowrap">
+                  {r.granel && esRetiroGranel(r.tipo) ? (
+                    <button className="text-xs text-oliva-700 underline hover:text-oliva-900" onClick={() => setCorregir(r.granel!)}>Corregir</button>
+                  ) : (
+                    <span className="text-oliva-300">—</span>
+                  )}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
       </table>
+
+      {corregir && (
+        <CorregirRetiroDialog
+          mov={corregir}
+          tanquePorId={tanquePorId}
+          onCerrar={() => setCorregir(null)}
+          onOk={() => { setCorregir(null); onCambio() }}
+        />
+      )}
     </div>
   )
 }
 
 // Tipos de retiro de granel que descuentan aceite sin venta (todos registran costo de elaboracion).
 type TipoRetiro = 'merma' | 'muestra' | 'degustacion' | 'consumo_interno'
+
+// Solo los retiros se pueden corregir/anular desde la lista (afectan unicamente litros del tanque).
+// envasar/cargar/trasegar tienen efectos sobre stock envasado o envases y no se tocan aca.
+const TIPOS_RETIRO: TipoRetiro[] = ['merma', 'muestra', 'degustacion', 'consumo_interno']
+function esRetiroGranel(t: string): boolean {
+  return (TIPOS_RETIRO as string[]).includes(t)
+}
+
+// Dialogo para corregir un retiro de granel ya cargado (solo admin). Dos modos:
+//  - Editar: cambia el tipo y/o la nota. No toca litros (todos los retiros descuentan igual).
+//  - Anular: devuelve los litros al tanque de origen y borra el movimiento.
+function CorregirRetiroDialog({
+  mov, tanquePorId, onCerrar, onOk,
+}: {
+  mov: MovGranel
+  tanquePorId: Map<number, Tanque>
+  onCerrar: () => void
+  onOk: () => void
+}) {
+  const [modo, setModo] = useState<'editar' | 'anular'>('editar')
+  const [tipo, setTipo] = useState<TipoRetiro>(mov.tipo as TipoRetiro)
+  const [nota, setNota] = useState(mov.nota ?? '')
+  const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const tanque = mov.tanque_origen_id ? tanquePorId.get(mov.tanque_origen_id) : undefined
+  const litros = Number(mov.litros)
+
+  async function guardar() {
+    setGuardando(true); setError(null)
+
+    if (modo === 'editar') {
+      const { error: e } = await supabase.from('movimientos_granel')
+        .update({ tipo, nota: nota.trim() || null }).eq('id', mov.id)
+      if (e) { setError(e.message); setGuardando(false); return }
+      setGuardando(false); onOk(); return
+    }
+
+    // Anular: devolver litros al tanque de origen y borrar el movimiento.
+    if (!mov.tanque_origen_id) {
+      setError('Este retiro no tiene tanque de origen; no se puede anular automáticamente.')
+      setGuardando(false); return
+    }
+    // Leer litros frescos del tanque para no pisar cambios recientes.
+    const { data: t, error: eT } = await supabase.from('tanques')
+      .select('litros_actuales').eq('id', mov.tanque_origen_id).single()
+    if (eT || !t) { setError(eT?.message ?? 'No se encontró el tanque de origen.'); setGuardando(false); return }
+    const nuevo = Number((t as { litros_actuales: number }).litros_actuales) + litros
+    const { error: e1 } = await supabase.from('tanques')
+      .update({ litros_actuales: nuevo, actualizado_en: new Date().toISOString() })
+      .eq('id', mov.tanque_origen_id)
+    if (e1) { setError(e1.message); setGuardando(false); return }
+    const { error: e2 } = await supabase.from('movimientos_granel').delete().eq('id', mov.id)
+    if (e2) { setError(e2.message); setGuardando(false); return }
+    setGuardando(false); onOk()
+  }
+
+  return (
+    <Dialog abierto={true} onCerrar={onCerrar} titulo="Corregir retiro de granel">
+      <div className="space-y-4">
+        <div className="text-sm text-oliva-700">
+          {labelTipo(mov.tipo)} · {litros} L{tanque ? ` · ${tanque.nombre}` : ''} · {new Date(mov.fecha).toLocaleString('es-UY')}
+        </div>
+
+        <div className="flex gap-1 border-b border-oliva-100">
+          {(['editar', 'anular'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={`px-3 py-1.5 text-sm font-medium border-b-2 -mb-px ${modo === m ? 'border-oliva-700 text-oliva-900' : 'border-transparent text-oliva-600 hover:text-oliva-900'}`}
+              onClick={() => { setModo(m); setError(null) }}
+            >
+              {m === 'editar' ? 'Cambiar tipo / nota' : 'Anular'}
+            </button>
+          ))}
+        </div>
+
+        {modo === 'editar' ? (
+          <>
+            <div>
+              <label className="label">Tipo</label>
+              <select className="input" value={tipo} onChange={(e) => setTipo(e.target.value as TipoRetiro)}>
+                <option value="merma">Merma (pérdida)</option>
+                <option value="muestra">Muestra / análisis</option>
+                <option value="degustacion">Degustación</option>
+                <option value="consumo_interno">Consumo interno</option>
+              </select>
+              <p className="text-[11px] text-oliva-500 mt-1">Solo cambia la clasificación; los litros del tanque no se modifican.</p>
+            </div>
+            <div>
+              <label className="label">Nota</label>
+              <input className="input" value={nota} onChange={(e) => setNota(e.target.value)} />
+            </div>
+          </>
+        ) : (
+          <div className="card p-3 text-sm bg-red-50 border-red-200 text-red-800">
+            Se va a <b>eliminar</b> este retiro y <b>devolver {litros} L</b> al tanque{tanque ? ` ${tanque.nombre}` : ' de origen'}. Esta acción no se puede deshacer.
+          </div>
+        )}
+
+        {error && <div className="text-sm text-red-700">{error}</div>}
+
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-secondary" onClick={onCerrar} disabled={guardando}>Cancelar</button>
+          <button
+            type="button"
+            className={modo === 'anular' ? 'px-4 py-2 rounded-md text-white bg-red-600 hover:bg-red-700 text-sm font-medium disabled:opacity-50' : 'btn-primary'}
+            onClick={guardar}
+            disabled={guardando}
+          >
+            {guardando ? 'Guardando…' : modo === 'anular' ? 'Anular y devolver litros' : 'Guardar'}
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
 
 // Etiqueta legible del tipo de movimiento (el valor crudo puede tener guion bajo/sin acento).
 function labelTipo(t: string): string {
