@@ -2375,12 +2375,15 @@ export function CuentasCorrientes({ onVerVenta }: { onVerVenta?: (ventaId: numbe
     const wa = normalizarTelWA(c.whatsapp ?? c.telefono ?? null)
     const socio = perfil?.nombre?.split(' ')[0] ?? ''
     const rows = construirLedger(c.id)
+    // WhatsApp no admite color de letra; distinguimos venta/pago con un icono (igual que la app)
+    // y el signo - en los pagos.
     const lineas = rows.map((r) => {
       const esUSD = r.moneda === 'USD'
       const esPago = r.haber > 0
       const imp = esPago ? r.haber : r.debe
+      const icono = r.tipo === 'pago' ? '💵' : r.tipo === 'inicial' ? '⚖️' : '🧾'
       const fechaTxt = r.fecha ? fFecha(r.fecha) : ''
-      return `${fechaTxt ? fechaTxt + '  ' : ''}${r.detalle}: ${esPago ? '-' : ''}${money(imp, esUSD ? 'USD' : 'UYU')}`
+      return `${icono} ${fechaTxt ? fechaTxt + ' · ' : ''}${r.detalle}: ${esPago ? '− ' : ''}${money(imp, esUSD ? 'USD' : 'UYU')}`
     })
     const saldoTxt = [saldoUYU > 0.01 ? money(saldoUYU) : null, saldoUSD > 0.01 ? money(saldoUSD, 'USD') : null].filter(Boolean).join(' + ') || money(0)
     const partes = [
