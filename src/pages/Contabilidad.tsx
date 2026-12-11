@@ -2278,6 +2278,8 @@ export function CuentasCorrientes({ onVerVenta }: { onVerVenta?: (ventaId: numbe
   const [editSaldo, setEditSaldo] = useState<Cliente | null>(null)
   const [pagarCliente, setPagarCliente] = useState<Cliente | null>(null)
   const [editarPago, setEditarPago] = useState<Pago | null>(null)
+  // Cliente al que se le va a enviar un mensaje por WhatsApp (recordatorio o estado de cuenta).
+  const [enviarA, setEnviarA] = useState<{ c: Cliente; saldoUYU: number; saldoUSD: number } | null>(null)
 
   async function cargar() {
     setCargando(true)
@@ -2304,6 +2306,7 @@ export function CuentasCorrientes({ onVerVenta }: { onVerVenta?: (ventaId: numbe
   const ventaEsUSD = (v: Venta) => (v.moneda ?? 'UYU') === 'USD' && !!v.cotizacion && Number(v.cotizacion) > 0
   const ventaMonto = (v: Venta) => (ventaEsUSD(v) ? Number(v.total) / Number(v.cotizacion) : Number(v.total))
 
+  type LedgerRow = { fecha: string; tipo: 'inicial' | 'venta' | 'pago'; detalle: string; debe: number; haber: number; moneda: string; pago?: Pago; ventaId?: number }
   type Acum = { iniUYU: number; iniUSD: number; vUYU: number; vUSD: number; pUYU: number; pUSD: number }
   const porCliente = useMemo(() => {
     const m = new Map<number, Acum>()
@@ -2366,17 +2369,46 @@ export function CuentasCorrientes({ onVerVenta }: { onVerVenta?: (ventaId: numbe
     window.open(wa ? `https://wa.me/${wa}?text=${texto}` : `https://wa.me/?text=${texto}`, '_blank')
   }
 
-  const ledger = useMemo(() => {
-    type L = { fecha: string; tipo: 'inicial' | 'venta' | 'pago'; detalle: string; debe: number; haber: number; moneda: string; pago?: Pago; ventaId?: number }
-    if (!sel) return [] as L[]
-    const c = cliById.get(sel)
-    const rows: L[] = []
+  // Comparte el estado de cuenta completo (historial de ventas y pagos + saldo final) por WhatsApp.
+  // Tono neutro de "resumen de cuenta", sin pedido de pago ni datos bancarios.
+  function estadoCuenta(c: Cliente, saldoUYU: number, saldoUSD: number) {
+    const wa = normalizarTelWA(c.whatsapp ?? c.telefono ?? null)
+    const socio = perfil?.nombre?.split(' ')[0] ?? ''
+    const rows = construirLedger(c.id)
+    const lineas = rows.map((r) => {
+      const esUSD = r.moneda === 'USD'
+      const esPago = r.haber > 0
+      const imp = esPago ? r.haber : r.debe
+      const fechaTxt = r.fecha ? fFecha(r.fecha) : ''
+      return `${fechaTxt ? fechaTxt + '  ' : ''}${r.detalle}: ${esPago ? '-' : ''}${money(imp, esUSD ? 'USD' : 'UYU')}`
+    })
+    const saldoTxt = [saldoUYU > 0.01 ? money(saldoUYU) : null, saldoUSD > 0.01 ? money(saldoUSD, 'USD') : null].filter(Boolean).join(' + ') || money(0)
+    const partes = [
+      `Hola ${c.nombre?.split(' ')[0] ?? ''}!`.trim(),
+      'Te paso el estado de tu cuenta en Sierras de Aiguá 🫒',
+      '',
+      ...(lineas.length ? lineas : ['(sin movimientos registrados)']),
+      '',
+      `Saldo actual: *${saldoTxt}*`,
+    ]
+    if (socio) { partes.push(''); partes.push(socio) }
+    const texto = encodeURIComponent(partes.join('\n'))
+    window.open(wa ? `https://wa.me/${wa}?text=${texto}` : `https://wa.me/?text=${texto}`, '_blank')
+  }
+
+  // Movimientos de un cliente (saldo inicial + ventas + pagos), ordenados. Se usa tanto para el
+  // detalle expandido como para armar el estado de cuenta que se comparte por WhatsApp.
+  function construirLedger(cId: number): LedgerRow[] {
+    const c = cliById.get(cId)
+    const rows: LedgerRow[] = []
     if (c && Number(c.saldo_inicial ?? 0) !== 0) rows.push({ fecha: c.saldo_inicial_fecha ?? '', tipo: 'inicial', detalle: `Saldo inicial${c.saldo_inicial_fecha ? ` al ${c.saldo_inicial_fecha}` : ''}`, debe: Number(c.saldo_inicial ?? 0), haber: 0, moneda: 'UYU' })
     if (c && Number(c.saldo_inicial_usd ?? 0) !== 0) rows.push({ fecha: c.saldo_inicial_fecha ?? '', tipo: 'inicial', detalle: `Saldo inicial USD${c.saldo_inicial_fecha ? ` al ${c.saldo_inicial_fecha}` : ''}`, debe: Number(c.saldo_inicial_usd ?? 0), haber: 0, moneda: 'USD' })
-    ventas.filter((v) => v.cliente_id === sel && despuesDeCorte(c, v.fecha)).forEach((v) => rows.push({ fecha: v.fecha, tipo: 'venta', detalle: `Venta #${v.id}`, debe: ventaMonto(v), haber: 0, moneda: ventaEsUSD(v) ? 'USD' : 'UYU', ventaId: v.id }))
-    pagos.filter((p) => p.cliente_id === sel && despuesDeCorte(c, p.fecha)).forEach((p) => rows.push({ fecha: p.fecha, tipo: 'pago', detalle: p.nota ?? 'Pago a cuenta', debe: 0, haber: Number(p.monto), moneda: p.moneda, pago: p }))
+    ventas.filter((v) => v.cliente_id === cId && despuesDeCorte(c, v.fecha)).forEach((v) => rows.push({ fecha: v.fecha, tipo: 'venta', detalle: `Venta #${v.id}`, debe: ventaMonto(v), haber: 0, moneda: ventaEsUSD(v) ? 'USD' : 'UYU', ventaId: v.id }))
+    pagos.filter((p) => p.cliente_id === cId && despuesDeCorte(c, p.fecha)).forEach((p) => rows.push({ fecha: p.fecha, tipo: 'pago', detalle: p.nota ?? 'Pago a cuenta', debe: 0, haber: Number(p.monto), moneda: p.moneda, pago: p }))
     return rows.sort((a, b) => (a.tipo === 'inicial' ? -1 : b.tipo === 'inicial' ? 1 : a.fecha.localeCompare(b.fecha)))
-  }, [sel, ventas, pagos, cliById])
+  }
+
+  const ledger = useMemo(() => (sel ? construirLedger(sel) : []), [sel, ventas, pagos, cliById]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (cargando) return <div className="card p-6 text-sm text-oliva-700">Cargando…</div>
 
@@ -2430,7 +2462,7 @@ export function CuentasCorrientes({ onVerVenta }: { onVerVenta?: (ventaId: numbe
                     <div className="flex gap-2 justify-end items-center">
                       <button className="text-xs rounded-md bg-oliva-800 hover:bg-oliva-900 text-oliva-50 px-2 py-0.5 font-medium" title="Registrar un pago a cuenta" onClick={(e) => { e.stopPropagation(); setPagarCliente(f.c) }}>+ Pago</button>
                       {debe && (
-                        <button className="text-xs rounded-md bg-green-600 hover:bg-green-700 text-white px-2 py-0.5 font-medium" title="Recordar saldo por WhatsApp" onClick={(e) => { e.stopPropagation(); recordar(f.c, f.saldoUYU, f.saldoUSD) }}>Recordar</button>
+                        <button className="text-xs rounded-md bg-green-600 hover:bg-green-700 text-white px-2 py-0.5 font-medium" title="Enviar por WhatsApp: recordatorio o estado de cuenta" onClick={(e) => { e.stopPropagation(); setEnviarA({ c: f.c, saldoUYU: f.saldoUYU, saldoUSD: f.saldoUSD }) }}>Enviar</button>
                       )}
                     </div>
                   </td>
@@ -2501,6 +2533,28 @@ export function CuentasCorrientes({ onVerVenta }: { onVerVenta?: (ventaId: numbe
       <SaldoInicialDialog cliente={editSaldo} onCerrar={() => setEditSaldo(null)} onOk={() => { setEditSaldo(null); cargar() }} />
       <RegistrarPagoDialog cliente={pagarCliente} onCerrar={() => setPagarCliente(null)} onOk={() => { setPagarCliente(null); cargar() }} />
       <EditarPagoDialog pago={editarPago} onCerrar={() => setEditarPago(null)} onOk={() => { setEditarPago(null); cargar() }} />
+
+      {enviarA && (
+        <Dialog abierto={true} onCerrar={() => setEnviarA(null)} titulo={`Enviar a ${enviarA.c.nombre}`} ancho="sm">
+          <div className="space-y-3">
+            <p className="text-xs text-oliva-600">Se abre WhatsApp con el mensaje ya armado para revisar antes de enviar.</p>
+            <button
+              className="w-full text-left px-3 py-3 rounded-md border border-oliva-200 hover:bg-oliva-50"
+              onClick={() => { recordar(enviarA.c, enviarA.saldoUYU, enviarA.saldoUSD); setEnviarA(null) }}
+            >
+              <div className="font-medium text-oliva-900">💰 Recordatorio de pago</div>
+              <div className="text-xs text-oliva-600 mt-0.5">Saldo pendiente + tus datos de transferencia + pedido de coordinar el pago.</div>
+            </button>
+            <button
+              className="w-full text-left px-3 py-3 rounded-md border border-oliva-200 hover:bg-oliva-50"
+              onClick={() => { estadoCuenta(enviarA.c, enviarA.saldoUYU, enviarA.saldoUSD); setEnviarA(null) }}
+            >
+              <div className="font-medium text-oliva-900">📄 Compartir estado de cuenta</div>
+              <div className="text-xs text-oliva-600 mt-0.5">Historial de ventas y pagos con fechas e importes, y el saldo final.</div>
+            </button>
+          </div>
+        </Dialog>
+      )}
     </div>
   )
 }
