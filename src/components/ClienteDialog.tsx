@@ -189,6 +189,7 @@ export function ClienteDialog({
           <div>
             <label className="label">Teléfono</label>
             <input className="input" placeholder="+598 9X XXX XXX" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} disabled={soloLectura} />
+            <p className="mt-1 text-xs text-gray-500">Si es de otro pais, escribi el + y el codigo (ej: +54 9 11 1234 5678).</p>
           </div>
           {!rapido && (
             <>

@@ -3,11 +3,20 @@
 /** Número del cadete de Montevideo — formato E.164 sin '+' para wa.me */
 export const CADETE_MVD_WA = '59898330140'
 
-/** Formatea un teléfono uruguayo cualquiera al formato E.164 sin '+' para usar en wa.me */
+/** Formatea un teléfono al formato E.164 sin '+' para usar en wa.me.
+ *  Por defecto asume Uruguay, pero respeta un codigo de pais internacional
+ *  escrito con '+' (ej: +54..., +34...) o con prefijo '00'. */
 export function normalizarTelWA(tel: string | null | undefined): string | null {
   if (!tel) return null
-  const soloDigitos = tel.replace(/\D/g, '')
+  const limpio = tel.trim()
+  // Numero internacional explicito: respetar el codigo de pais tal cual
+  const internacional = limpio.startsWith('+') || limpio.startsWith('00')
+  const soloDigitos = limpio.replace(/\D/g, '')
   if (!soloDigitos) return null
+  if (internacional) {
+    // '00' es el prefijo de salida internacional: se descarta, wa.me no lo quiere
+    return limpio.startsWith('00') ? soloDigitos.slice(2) : soloDigitos
+  }
   if (soloDigitos.startsWith('598')) return soloDigitos
   if (soloDigitos.startsWith('0')) return '598' + soloDigitos.slice(1)
   return '598' + soloDigitos
