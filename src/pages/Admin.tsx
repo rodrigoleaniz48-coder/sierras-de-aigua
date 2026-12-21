@@ -376,7 +376,7 @@ function SueldosEditor() {
 
   async function cargar() {
     const [s, c, r, j] = await Promise.all([
-      supabase.from('perfiles').select('id,nombre').eq('activo', true).neq('rol', 'campo').order('nombre'),
+      supabase.from('perfiles').select('id,nombre').eq('activo', true).in('rol', ['admin', 'ventas', 'marketing']).order('nombre'),
       supabase.from('categorias_gasto').select('slug,nombre').eq('activo', true).order('orden').order('nombre'),
       supabase.from('sueldos_socio').select('id,socio_id,categoria,monto').order('id'),
       supabase.from('jornaleros').select('id,nombre,activo').order('nombre'),
