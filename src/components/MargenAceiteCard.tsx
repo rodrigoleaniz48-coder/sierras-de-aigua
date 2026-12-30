@@ -23,7 +23,7 @@ interface Componente { presentacion_pack_id: number; presentacion_componente_id:
 interface ItemRow { presentacion_id: number; unidades: number; subtotal: number }
 
 interface FilaMargen {
-  pres: Presentacion
+  nombre: string
   unidades: number
   litros: number
   ingreso: number
@@ -113,20 +113,24 @@ export function MargenAceiteCard({ desde, hasta }: { desde: string; hasta: strin
       agg.set(it.presentacion_id, a)
     }
 
-    const filas: FilaMargen[] = []
+    // Se agrupa por nombre de presentacion (3 L, 750 ml, etc.): las distintas listas de
+    // precio son la misma presentacion fisica y no indican variedad.
+    const grupos = new Map<string, FilaMargen>()
     for (const [presId, a] of agg) {
       const pres = presById.get(presId)
       if (!pres || !esAceite(pres)) continue
-      const litrosUnit = litrosDe(pres)
-      const litros = litrosUnit * a.unidades
+      const litros = litrosDe(pres) * a.unidades
       const envasado = envTotal(pres) * a.unidades
       const aceite = litros * costoAceiteUsd * cotBcu
-      const margen = a.ingreso - envasado - aceite
-      filas.push({
-        pres, unidades: a.unidades, litros, ingreso: a.ingreso, envasado, aceite, margen,
-        pct: a.ingreso > 0 ? (margen / a.ingreso) * 100 : 0,
-        usdL: litros > 0 ? margen / litros / cotBcu : 0,
-      })
+      const g = grupos.get(pres.nombre) ?? { nombre: pres.nombre, unidades: 0, litros: 0, ingreso: 0, envasado: 0, aceite: 0, margen: 0, pct: 0, usdL: 0 }
+      g.unidades += a.unidades; g.litros += litros; g.ingreso += a.ingreso; g.envasado += envasado; g.aceite += aceite
+      grupos.set(pres.nombre, g)
+    }
+    const filas = [...grupos.values()]
+    for (const g of filas) {
+      g.margen = g.ingreso - g.envasado - g.aceite
+      g.pct = g.ingreso > 0 ? (g.margen / g.ingreso) * 100 : 0
+      g.usdL = g.litros > 0 ? g.margen / g.litros / cotBcu : 0
     }
     filas.sort((x, y) => y.margen - x.margen)
     return {
@@ -203,8 +207,8 @@ export function MargenAceiteCard({ desde, hasta }: { desde: string; hasta: strin
                 </thead>
                 <tbody>
                   {filas.map((f) => (
-                    <tr key={f.pres.id} className="border-b border-oliva-100/70 last:border-0">
-                      <td className="py-1.5 px-2 text-oliva-800">{f.pres.nombre}</td>
+                    <tr key={f.nombre} className="border-b border-oliva-100/70 last:border-0">
+                      <td className="py-1.5 px-2 text-oliva-800">{f.nombre}</td>
                       <td className="py-1.5 px-2 text-right tabular-nums text-oliva-700">{f.unidades}</td>
                       <td className="py-1.5 px-2 text-right tabular-nums text-oliva-600">{f.litros.toLocaleString('es-UY', { maximumFractionDigits: 1 })}</td>
                       <td className="py-1.5 px-2 text-right tabular-nums text-oliva-700">{money(f.ingreso)}</td>
