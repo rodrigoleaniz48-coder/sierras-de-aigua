@@ -1,4 +1,4 @@
-// Reporte mensual: ventas + gastos + jornales de Emiliano.
+// Reporte mensual: ventas (criterio CAJA, igual que la app) + gastos + jornales de Emiliano.
 // POST/GET /functions/v1/reporte-mensual?year=2026&month=8&to=rodrigoleaniz48@gmail.com
 // Sin params: reporta el mes anterior al actual (rango [primer día del mes prev, primer día del mes actual)).
 // Envía HTML + PDF adjunto por Resend a los destinatarios en REPORTE_MAIL_TO (CSV).
@@ -57,40 +57,82 @@ Deno.serve(async (req) => {
     const { data: cuentasRaw } = await supa.from('cuentas_bancarias').select('id,nombre,moneda,activo').eq('activo', true).order('id')
     const cuentas = (cuentasRaw ?? []) as Array<{ id: number; nombre: string; moneda: 'UYU' | 'USD' }>
 
-    // === VENTAS ===
+    // === CLIENTES DE CUENTA CORRIENTE (distribuidores/mayoristas) ===
+    // Criterio caja: su ingreso NO cuenta por la venta, sino por el PAGO a cuenta (mas abajo).
+    const { data: ccRaw } = await supa.from('clientes').select('id,socio_asignado').in('tipo', ['distribuidor', 'mayorista'])
+    const ccClientes = (ccRaw ?? []) as Array<{ id: number; socio_asignado: string | null }>
+    const ccIds = new Set(ccClientes.map((c) => c.id))
+    const socioDeCC = new Map(ccClientes.map((c) => [c.id, c.socio_asignado]))
+
+    // Fraccion de IVA de cada cliente CC (IVA / total de TODAS sus ventas): sirve para netear el
+    // IVA incluido en sus pagos. Los que no facturan (fraccion 0) -> el pago entero es ingreso.
+    const fracIvaCC = new Map<number, number>()
+    if (ccIds.size > 0) {
+      const { data: vccAll } = await supa.from('ventas').select('cliente_id,total,iva')
+        .in('cliente_id', [...ccIds]).neq('estado', 'cancelado').eq('promocion_comercial', false).eq('a_confirmar', false)
+      const agg = new Map<number, { iva: number; total: number }>()
+      for (const v of (vccAll ?? []) as Array<{ cliente_id: number; total: number; iva: number }>) {
+        const a = agg.get(v.cliente_id) ?? { iva: 0, total: 0 }
+        a.iva += Number(v.iva ?? 0); a.total += Number(v.total ?? 0); agg.set(v.cliente_id, a)
+      }
+      for (const [id, a] of agg) fracIvaCC.set(id, a.total > 0 ? a.iva / a.total : 0)
+    }
+
+    // === VENTAS — CRITERIO CAJA (cobradas en el mes) ===
+    // Mismo criterio que el Dashboard y el Estado de resultados de la app:
+    //  - por `fecha_cobro` (mes del cobro real), NO por fecha de venta
+    //  - excluye canceladas, promociones y ventas "a confirmar" (potenciales)
+    //  - monto NETO de IVA (el IVA solo existe en ventas con factura y no es ingreso: va a DGI)
+    //  - clientes de cuenta corriente: se cuentan por el PAGO, no por la venta
+    // En `ventas`, `total` e `iva` estan SIEMPRE en pesos; `moneda=USD` indica cobro original en
+    // dolares (con `cotizacion`). Pesos y dolares se muestran por separado (sin convertir).
     const { data: ventasRaw } = await supa
       .from('ventas')
-      .select('id,fecha,socio_id,total,moneda,cotizacion,estado,promocion_comercial,cuenta_id')
+      .select('id,fecha_cobro,socio_id,total,iva,moneda,cotizacion,cliente_id,cuenta_id')
+      .gte('fecha_cobro', desdeStr).lt('fecha_cobro', hastaStr)
+      .neq('estado', 'cancelado').eq('promocion_comercial', false).eq('a_confirmar', false)
+    const ventas = ((ventasRaw ?? []) as Array<{ id: number; fecha_cobro: string | null; socio_id: string | null; total: number; iva: number | null; moneda: string | null; cotizacion: number | null; cliente_id: number | null; cuenta_id: number | null }>).filter((v) => v.fecha_cobro)
+    const ventasDirectas = ventas.filter((v) => !(v.cliente_id && ccIds.has(v.cliente_id)))
+
+    // === PAGOS A CUENTA del mes (de clientes de cuenta corriente) ===
+    const { data: pagosRaw } = await supa.from('pagos').select('cliente_id,monto,moneda,fecha,cuenta_id')
       .gte('fecha', desdeStr).lt('fecha', hastaStr)
-      .neq('estado', 'cancelado')
-    const ventas = ventasRaw ?? []
+    const pagosCC = ((pagosRaw ?? []) as Array<{ cliente_id: number | null; monto: number; moneda: string; fecha: string; cuenta_id: number | null }>)
+      .filter((p) => p.cliente_id && ccIds.has(p.cliente_id))
 
-    // En la tabla `ventas`, `total` está SIEMPRE en pesos (UYU) — la columna
-    // `moneda` indica si originalmente se cobró en USD (con `cotizacion` guardada).
-    // Para conciliación bancaria mantenemos ambas monedas separadas.
-    function totalOriginalUSD(v: { total: number; moneda: string | null; cotizacion: number | null }): number | null {
-      if ((v.moneda ?? 'UYU') !== 'USD' || !v.cotizacion || Number(v.cotizacion) <= 0) return null
-      return Number(v.total) / Number(v.cotizacion)
-    }
+    const esVentaUSD = (v: { moneda: string | null; cotizacion: number | null }) => (v.moneda ?? 'UYU') === 'USD' && !!v.cotizacion && Number(v.cotizacion) > 0
+    const netoUyu = (v: { total: number; iva: number | null }) => Number(v.total) - Number(v.iva ?? 0) // neto de IVA, en pesos
+    const netoUsd = (v: { total: number; iva: number | null; cotizacion: number | null }) => netoUyu(v) / Number(v.cotizacion)
+    const brutoUsd = (v: { total: number; cotizacion: number | null }) => Number(v.total) / Number(v.cotizacion) // bruto en USD (para conciliacion)
 
-    const ventasEfectivas = ventas.filter((v) => !v.promocion_comercial)
-    const ventasUYU = ventasEfectivas.filter((v) => (v.moneda ?? 'UYU') !== 'USD')
-    const ventasUSD = ventasEfectivas.filter((v) => (v.moneda ?? 'UYU') === 'USD')
-    const totalUYU = ventasUYU.reduce((a, v) => a + Number(v.total), 0)
-    const totalUSD = ventasUSD.reduce((a, v) => a + (totalOriginalUSD(v) ?? 0), 0)
-    const cantVentas = ventasEfectivas.length
-    // Por socio, con ambas monedas separadas
+    // Totales por moneda (NETO) + por socio. Los pagos de CC se atribuyen al socio asignado del cliente.
+    let totalUYU = 0, totalUSD = 0, ivaCobradoUYU = 0, ivaCobradoUSD = 0
     const porSocio = new Map<string, { nombre: string; uyu: number; usd: number; cantidad: number }>()
-    for (const v of ventasEfectivas) {
-      const key = v.socio_id ?? '—'
-      const acc = porSocio.get(key) ?? { nombre: nombrePorId.get(v.socio_id ?? '') ?? '—', uyu: 0, usd: 0, cantidad: 0 }
-      if ((v.moneda ?? 'UYU') === 'USD') acc.usd += totalOriginalUSD(v) ?? 0
-      else acc.uyu += Number(v.total)
-      acc.cantidad += 1
-      porSocio.set(key, acc)
+    const addSocio = (sid: string | null, uyu: number, usd: number) => {
+      const key = sid ?? '—'
+      const acc = porSocio.get(key) ?? { nombre: nombrePorId.get(sid ?? '') ?? '—', uyu: 0, usd: 0, cantidad: 0 }
+      acc.uyu += uyu; acc.usd += usd; acc.cantidad += 1; porSocio.set(key, acc)
     }
+    for (const v of ventasDirectas) {
+      if (esVentaUSD(v)) { const n = netoUsd(v); totalUSD += n; ivaCobradoUSD += Number(v.iva ?? 0) / Number(v.cotizacion); addSocio(v.socio_id, 0, n) }
+      else { const n = netoUyu(v); totalUYU += n; ivaCobradoUYU += Number(v.iva ?? 0); addSocio(v.socio_id, n, 0) }
+    }
+    for (const p of pagosCC) {
+      const frac = fracIvaCC.get(p.cliente_id!) ?? 0
+      const monto = Number(p.monto), iva = monto * frac, neto = monto - iva
+      const sid = socioDeCC.get(p.cliente_id!) ?? null
+      if (p.moneda === 'USD') { totalUSD += neto; ivaCobradoUSD += iva; addSocio(sid, 0, neto) }
+      else { totalUYU += neto; ivaCobradoUYU += iva; addSocio(sid, neto, 0) }
+    }
+    const cantUYU = ventasDirectas.filter((v) => !esVentaUSD(v)).length + pagosCC.filter((p) => p.moneda !== 'USD').length
+    const cantUSD = ventasDirectas.filter((v) => esVentaUSD(v)).length + pagosCC.filter((p) => p.moneda === 'USD').length
+    const cantVentas = cantUYU + cantUSD
     const ventasPorSocio = [...porSocio.values()].sort((a, b) => (b.uyu + b.usd * 40) - (a.uyu + a.usd * 40))
-    const promos = ventas.length - ventasEfectivas.length
+
+    // Promos del mes (solo informativo; no tienen cobro, se cuentan por fecha de venta)
+    const { count: promosCount } = await supa.from('ventas').select('id', { count: 'exact', head: true })
+      .gte('fecha', desdeStr).lt('fecha', hastaStr).neq('estado', 'cancelado').eq('promocion_comercial', true)
+    const promos = promosCount ?? 0
 
     // === GASTOS ===
     const { data: gastosRaw } = await supa
@@ -126,20 +168,26 @@ Deno.serve(async (req) => {
     const ingresos = ingresosRaw ?? []
 
     // === MOVIMIENTOS POR CUENTA (para conciliacion bancaria) ===
-    // Para cada cuenta empresa, cuanto entro (ventas + ingresos) y cuanto salio (gastos)
+    // Para cada cuenta empresa, cuanto entro (ventas cobradas + pagos a cuenta + ingresos) y cuanto
+    // salio (gastos). Aca la plata que entra es BRUTA (con IVA): es lo que figura en el extracto.
     interface MovCuenta { id: number; nombre: string; moneda: 'UYU' | 'USD'; entradas: number; salidas: number; entOps: number; salOps: number }
     const porCuenta = new Map<number, MovCuenta>()
     for (const c of cuentas) porCuenta.set(c.id, { id: c.id, nombre: c.nombre, moneda: c.moneda, entradas: 0, salidas: 0, entOps: 0, salOps: 0 })
-    // Ventas -> entrada (en la moneda original)
-    for (const v of ventasEfectivas) {
+    // Ventas directas cobradas en el mes -> entrada (bruta, en la moneda original)
+    for (const v of ventasDirectas) {
       if (!v.cuenta_id) continue
       const acc = porCuenta.get(Number(v.cuenta_id)); if (!acc) continue
-      const esUSD = (v.moneda ?? 'UYU') === 'USD'
-      const monto = esUSD ? (totalOriginalUSD(v) ?? 0) : Number(v.total)
-      // Solo sumar si coincide moneda de la cuenta con la de la venta
+      const esUSD = esVentaUSD(v)
+      const monto = esUSD ? brutoUsd(v) : Number(v.total)
       if ((esUSD && acc.moneda === 'USD') || (!esUSD && acc.moneda === 'UYU')) {
         acc.entradas += monto; acc.entOps += 1
       }
+    }
+    // Pagos a cuenta de clientes CC -> entrada (bruta: lo que efectivamente ingreso)
+    for (const p of pagosCC) {
+      if (!p.cuenta_id) continue
+      const acc = porCuenta.get(Number(p.cuenta_id)); if (!acc) continue
+      if (p.moneda === acc.moneda) { acc.entradas += Number(p.monto); acc.entOps += 1 }
     }
     // Ingresos manuales -> entrada
     for (const i of ingresos) {
@@ -155,7 +203,7 @@ Deno.serve(async (req) => {
     }
     const movsPorCuenta = [...porCuenta.values()].filter((c) => c.entradas > 0 || c.salidas > 0)
     // Contar movimientos sin cuenta asignada (para alertar)
-    const sinCuentaVentas = ventasEfectivas.filter((v) => !v.cuenta_id).length
+    const sinCuentaVentas = ventasDirectas.filter((v) => !v.cuenta_id).length + pagosCC.filter((p) => !p.cuenta_id).length
     const sinCuentaGastos = gastos.filter((g) => !g.cuenta_id).length
     const sinCuentaIngresos = ingresos.filter((i) => !i.cuenta_id).length
 
@@ -208,7 +256,7 @@ Deno.serve(async (req) => {
     const commonData = {
       nombreMes, desdeStr, hastaStr,
       totalUYU, totalUSD, cantVentas, ventasPorSocio, promos,
-      cantUYU: ventasUYU.length, cantUSD: ventasUSD.length,
+      cantUYU, cantUSD,
       gastosTotalUYU, gastosTotalUSD, gastosPorSocio, cantGastos: gastos.length,
       movsPorCuenta, sinCuentaVentas, sinCuentaGastos, sinCuentaIngresos,
       jornalesAprox, cerradasEnMes, activasEnMes, comentariosPorTarea,
@@ -259,10 +307,13 @@ Deno.serve(async (req) => {
       enviado_a: to,
       adjuntos: [pdfName, xlsxName],
       subject,
+      criterio: 'caja (ventas cobradas en el mes, netas de IVA; cuenta corriente por pago)',
       totales: {
         ventas_uyu: Math.round(totalUYU),
         ventas_usd: Math.round(totalUSD * 100) / 100,
         cant_ventas: cantVentas,
+        iva_cobrado_uyu: Math.round(ivaCobradoUYU),
+        iva_cobrado_usd: Math.round(ivaCobradoUSD * 100) / 100,
         gastos_uyu: Math.round(gastosTotalUYU),
         gastos_usd: Math.round(gastosTotalUSD * 100) / 100,
         cant_gastos: gastos.length,
@@ -379,7 +430,8 @@ function renderHTML(d: RenderData): string {
 
     <div style="padding:28px;">
       <!-- VENTAS -->
-      <h2 style="font-size:15px;margin:0 0 12px;color:#2f3d2a;text-transform:uppercase;letter-spacing:1.5px;">Ventas</h2>
+      <h2 style="font-size:15px;margin:0 0 4px;color:#2f3d2a;text-transform:uppercase;letter-spacing:1.5px;">Ventas cobradas (caja)</h2>
+      <div style="font-size:11px;color:#666;margin-bottom:12px;">Cobradas en el mes (por fecha de cobro), netas de IVA. Los clientes de cuenta corriente se cuentan por su pago. Mismo criterio que la app.</div>
       ${kpiVentas}
       <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:28px;">
         <thead><tr style="background:#f5f5f0;">
@@ -593,7 +645,9 @@ async function renderPDF(d: Omit<RenderData, 'APP_URL'>): Promise<Uint8Array> {
   espacio(6)
 
   // Ventas
-  h2('VENTAS')
+  h2('VENTAS COBRADAS (CAJA)')
+  texto('Cobradas en el mes (fecha de cobro), netas de IVA. Cuenta corriente por pago.', { size: 8, color: gris })
+  espacio(LH)
   linea('Total en pesos', money(d.totalUYU, 'UYU'), { bold: true, sizeDer: 15 })
   linea('  ventas en pesos', `${d.cantUYU}`, { sizeIzq: 9, colorIzq: gris })
   espacio(4)
