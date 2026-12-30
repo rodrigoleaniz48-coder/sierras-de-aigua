@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { money, num } from '../lib/format'
+import { fracIvaCuentaCorriente, netoPagoCC } from '../lib/cobros'
 import { AlertasStockBajo } from '../components/AlertasStockBajo'
 import { PendientesCard } from '../components/PendientesCard'
 
@@ -112,12 +113,16 @@ export function Dashboard() {
       // Distribuidores/mayoristas: su ingreso cuenta por el PAGO a cuenta, no por la venta.
       supabase.from('clientes').select('id').in('tipo', ['distribuidor', 'mayorista']),
       supabase.from('pagos').select('fecha,monto,moneda,cliente_id').gte('fecha', mesAntInicio),
+      // Ventas de cuenta corriente (todas) para la fraccion de IVA de sus pagos.
+      supabase.from('ventas').select('cliente_id,total,iva,clientes!inner(tipo)').in('clientes.tipo', ['distribuidor', 'mayorista']).neq('estado', 'cancelado').eq('promocion_comercial', false).eq('a_confirmar', false),
       import('../lib/bcu').then(m => m.fetchCotizacionBCU()),
     ])
-      .then(([vRes, vAntRes, iRes, pendRes, ccRes, pagRes, cotBcu]) => {
+      .then(([vRes, vAntRes, iRes, pendRes, ccRes, pagRes, ccVentasRes, cotBcu]) => {
         const ccSet = new Set(((ccRes.data ?? []) as { id: number }[]).map((c) => c.id))
         const tc = cotBcu?.cotizacion ?? 42
-        const pagoPesos = (p: { monto: number; moneda: string }) => (p.moneda === 'USD' ? Number(p.monto) * tc : Number(p.monto))
+        const fracCC = fracIvaCuentaCorriente((ccVentasRes.data ?? []) as { cliente_id: number | null; total: number | null; iva: number | null }[])
+        // Pago a cuenta neto de IVA, convertido a pesos.
+        const pagoPesos = (p: { monto: number; moneda: string; cliente_id: number | null }) => netoPagoCC(p.moneda === 'USD' ? Number(p.monto) * tc : Number(p.monto), p.cliente_id, fracCC)
         const pagosCC = ((pagRes.data ?? []) as { fecha: string; monto: number; moneda: string; cliente_id: number | null }[]).filter((p) => p.cliente_id && ccSet.has(p.cliente_id))
         // Ventas del mes = ventas directas (no distribuidores) + cobros a cuenta de distribuidores del mes.
         const ventasMes = vRes.data ?? []
@@ -176,12 +181,15 @@ export function Dashboard() {
       // Distribuidores/mayoristas: su ingreso se reconoce por el PAGO a cuenta, no por la venta.
       supabase.from('clientes').select('id').in('tipo', ['distribuidor', 'mayorista']),
       supabase.from('pagos').select('fecha,monto,moneda,cliente_id').gte('fecha', desde),
+      // Ventas de cuenta corriente (todas) para la fraccion de IVA de sus pagos.
+      supabase.from('ventas').select('cliente_id,total,iva,clientes!inner(tipo)').in('clientes.tipo', ['distribuidor', 'mayorista']).neq('estado', 'cancelado').eq('promocion_comercial', false).eq('a_confirmar', false),
       // Items vendidos en la ventana, para litros de aceite por tipo y por mes.
       supabase.from('items_venta').select('unidades, presentacion:presentaciones(volumen_ml, producto:productos(nombre, categoria)), venta:ventas!inner(fecha, estado, a_confirmar)').gte('venta.fecha', desde).neq('venta.estado', 'cancelado').eq('venta.a_confirmar', false),
       import('../lib/bcu').then(m => m.fetchCotizacionBCU()),
-    ]).then(([vR, gR, iR, ccR, pR, itR, cotBcu]) => {
+    ]).then(([vR, gR, iR, ccR, pR, ccVentasR, itR, cotBcu]) => {
       const tc = cotBcu?.cotizacion ?? 42
       const ccSet = new Set(((ccR.data ?? []) as { id: number }[]).map((c) => c.id))
+      const fracCC = fracIvaCuentaCorriente((ccVentasR.data ?? []) as { cliente_id: number | null; total: number | null; iva: number | null }[])
       const ingPorMes = new Map<string, number>()
       const egPorMes = new Map<string, number>()
       for (const v of (vR.data ?? []) as { fecha_cobro: string; total: number; iva: number | null; cliente_id: number | null }[]) {
@@ -193,7 +201,7 @@ export function Dashboard() {
       for (const p of (pR.data ?? []) as { fecha: string; monto: number; moneda: string; cliente_id: number | null }[]) {
         if (!(p.cliente_id && ccSet.has(p.cliente_id))) continue
         const k = p.fecha.slice(0, 7)
-        const monto = p.moneda === 'USD' ? Number(p.monto) * tc : Number(p.monto)
+        const monto = netoPagoCC(p.moneda === 'USD' ? Number(p.monto) * tc : Number(p.monto), p.cliente_id, fracCC)
         ingPorMes.set(k, (ingPorMes.get(k) ?? 0) + monto)
       }
       for (const i of (iR.data ?? []) as { fecha: string; monto: number; moneda: string }[]) {

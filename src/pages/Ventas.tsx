@@ -9,6 +9,7 @@ import { ClienteCombo } from '../components/ClienteCombo'
 import { money, ordenarPresentaciones, fFecha } from '../lib/format'
 import { CADETE_MVD_WA, normalizarTelWA, usuarioDatosBancarios } from '../lib/config'
 import { guardarFlag, leerFlag } from '../lib/persistencia'
+import { fracIvaCuentaCorriente, netoPagoCC } from '../lib/cobros'
 
 // ---------- Tipos ----------
 interface Producto { id: number; nombre: string; categoria?: string }
@@ -176,6 +177,11 @@ export function Ventas() {
   const cobradoPeriodo = useMemo(() => {
     const ccSet = new Set(clientes.filter((c) => c.tipo === 'distribuidor' || c.tipo === 'mayorista').map((c) => c.id))
     const enRango = (f: string | null | undefined) => !!f && (!filtroDesde || f >= filtroDesde) && (!filtroHasta || f <= filtroHasta)
+    // Fraccion de IVA por cliente de cuenta corriente (sobre todas sus ventas reales), para
+    // netear el IVA de sus pagos igual que el Estado de resultados.
+    const fracCC = fracIvaCuentaCorriente(
+      ventas.filter((v) => v.cliente_id && ccSet.has(v.cliente_id) && v.estado !== 'cancelado' && !v.promocion_comercial && !v.a_confirmar),
+    )
     // Ventas directas (no distribuidores) cobradas en el rango, por fecha_cobro.
     const directas = ventas.reduce((s, v) => {
       if (v.estado === 'cancelado' || v.promocion_comercial || v.a_confirmar) return s
@@ -183,10 +189,11 @@ export function Ventas() {
       if (v.cliente_id && ccSet.has(v.cliente_id)) return s // distribuidor: cuenta por el pago
       return s + Number(v.total ?? 0) - Number(v.iva ?? 0) // neto de IVA (con factura incluye IVA, que no es ingreso)
     }, 0)
-    // Pagos a cuenta de distribuidores en el rango (convertidos a pesos).
+    // Pagos a cuenta de distribuidores en el rango (convertidos a pesos, netos de IVA).
     const pagosCC = pagos.reduce((s, p) => {
       if (!p.cliente_id || !ccSet.has(p.cliente_id) || !enRango(p.fecha)) return s
-      return s + (p.moneda === 'USD' ? Number(p.monto) * tcUsd : Number(p.monto))
+      const pesos = p.moneda === 'USD' ? Number(p.monto) * tcUsd : Number(p.monto)
+      return s + netoPagoCC(pesos, p.cliente_id, fracCC)
     }, 0)
     return directas + pagosCC
   }, [ventas, clientes, pagos, tcUsd, filtroDesde, filtroHasta])
