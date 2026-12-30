@@ -9,6 +9,7 @@ import { normalizarTelWA, usuarioDatosBancarios } from '../lib/config'
 import { parsearExtractoBROU } from '../lib/parserBROU'
 import { parsearExcelBanco, type ResultadoParseo } from '../lib/parserExcelBanco'
 import { ConectarGmailCard } from '../components/ConectarGmailCard'
+import { MargenAceiteCard } from '../components/MargenAceiteCard'
 import {
   intercambiarCodigoGmail,
   sincronizarGmail,
@@ -1054,6 +1055,9 @@ function EstadoResultados() {
             )}
             </div>
           </details>
+
+          {/* Margen bruto del aceite vendido (mismo criterio caja, mes seleccionado) */}
+          <MargenAceiteCard desde={desde} hasta={hasta} />
         </>
       )}
 
